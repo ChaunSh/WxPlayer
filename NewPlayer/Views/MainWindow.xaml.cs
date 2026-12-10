@@ -39,6 +39,12 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
 
         ConfigureAppWindow();
+        AppServices.Download.AttachUiDispatcher(DispatcherQueue);
+        AppServices.Download.ActiveCountChanged += count => DispatcherQueue.TryEnqueue(() =>
+        {
+            DownloadsActiveBadge.Value = count;
+            DownloadsActiveBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        });
         ApplyThemeFromSettings();
         WireServices();
         WireSeekSlider();
@@ -544,6 +550,7 @@ public sealed partial class MainWindow : Window
             case "library": ContentFrame.Navigate(typeof(LibraryPage)); break;
             case "cloud": ContentFrame.Navigate(typeof(CloudAndHistoryPage), "cloud"); break;
             case "history": ContentFrame.Navigate(typeof(CloudAndHistoryPage), "history"); break;
+            case "downloads": ContentFrame.Navigate(typeof(DownloadManagerPage)); break;
             case "liked":
                 if (!AppServices.Netease.IsLoggedIn)
                 {

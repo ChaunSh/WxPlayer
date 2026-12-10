@@ -1,0 +1,62 @@
+﻿[LangOptions]
+LanguageName=简体中文
+LanguageID=$0804
+LanguageCodePage=936
+
+[Messages]
+SetupAppTitle=安装程序
+SetupWindowTitle=安装 - %1
+UninstallAppTitle=卸载
+UninstallAppFullTitle=%1 卸载
+ButtonBack=< 上一步(&B)
+ButtonNext=下一步(&N) >
+ButtonInstall=安装(&I)
+ButtonOK=确定
+ButtonCancel=取消
+ButtonYes=是(&Y)
+ButtonNo=否(&N)
+ButtonFinish=完成(&F)
+ButtonBrowse=浏览(&R)...
+ButtonWizardBrowse=浏览(&R)...
+SelectDirLabel3=安装程序将把 [name] 安装到以下文件夹中。
+SelectDirBrowseLabel=若要继续，请单击“下一步”。如果您想选择其他文件夹，请单击“浏览”。
+DiskSpaceGBLabel=至少需要 [gb] GB 的可用磁盘空间。
+DiskSpaceMBLabel=至少需要 [mb] MB 的可用磁盘空间。
+WelcomeLabel1=欢迎使用 [name] 安装向导
+WelcomeLabel2=本程序将在您的计算机上安装 [name/ver]。%n%n建议您在继续之前关闭所有其他正在运行的应用程序。
+WizardSelectDir=选择目标位置
+SelectDirDesc=您想将 [name] 安装到哪里？
+WizardSelectTasks=选择附加任务
+SelectTasksDesc=您想要执行哪些附加任务？
+SelectTasksLabel2=选择安装 [name] 时希望执行的附加任务，然后单击“下一步”。
+WizardReady=准备安装
+ReadyLabel1=安装程序已准备好开始在您的计算机上安装 [name]。
+ReadyLabel2a=单击“安装”继续此安装程序；如果您想查看或更改任何设置，请单击“上一步”。
+ReadyMemoDir=目标位置：
+ReadyMemoTasks=附加任务：
+WizardInstalling=正在安装
+InstallingLabel=正在您的计算机上安装 [name]，请稍候...
+FinishedHeadingLabel=正在完成 [name] 安装向导
+FinishedLabelNoIcons=安装程序已在您的计算机上完成了 [name] 的安装。
+FinishedLabel=安装程序已在您的计算机上完成了 [name] 的安装。您可以通过选择已安装的快捷方式来启动此应用程序。
+ClickFinish=单击“完成”退出安装程序。
+RunEntryShellExec=运行 %1
+ExitSetupTitle=退出安装程序
+ExitSetupMessage=安装尚未完成。如果现在退出，将不会安装该程序。%n%n您可以稍后再次运行安装程序以完成安装。%n%n确定要退出安装程序吗？
+ConfirmUninstall=您确定要完全移除 %1 及其所有组件吗？
+UninstallStatusLabel=正在从您的计算机移除 %1，请稍候...
+UninstalledAll=%1 已成功从您的计算机移除。
+PrivilegesRequiredOverrideTitle=选择安装模式
+PrivilegesRequiredOverrideInstruction=选择安装模式
+PrivilegesRequiredOverrideText1=%1 可以为所有用户安装（需要管理员权限），或仅为您自己安装。
+PrivilegesRequiredOverrideText2=%1 可以仅为您自己安装，或为所有用户安装（需要管理员权限）。
+PrivilegesRequiredOverrideAllUsers=为所有用户安装(&A)
+PrivilegesRequiredOverrideAllUsersRecommended=为所有用户安装（推荐）(&A)
+PrivilegesRequiredOverrideCurrentUser=仅为我安装(&M)
+PrivilegesRequiredOverrideCurrentUserRecommended=仅为我安装（推荐）(&M)
+
+[CustomMessages]
+AdditionalIcons=附加快捷方式：
+CreateDesktopIcon=创建桌面快捷方式(&D)
+LaunchProgram=运行 %1
+UninstallProgram=卸载 %1

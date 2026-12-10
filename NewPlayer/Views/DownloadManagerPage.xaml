@@ -1,0 +1,181 @@
+<Page x:Class="NewPlayer.Views.DownloadManagerPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:models="using:NewPlayer.Models"
+      Background="Transparent">
+    <Grid>
+        <!-- Exact LyricEase Sticky Frosted Header (Height 150: 96px Title+Actions + 54px Filter Tabs) -->
+        <Grid Height="150" Padding="48,0,32,0"
+              VerticalAlignment="Top" HorizontalAlignment="Stretch"
+              Background="{ThemeResource DefaultStickyHeaderBackgroundBrush}"
+              Canvas.ZIndex="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="96" />
+                <RowDefinition Height="54" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0">
+                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <TextBlock Text="下载管理" Style="{StaticResource LyricEasePageTitleStyle}" />
+                    <TextBlock x:Name="SummaryText" Text="" FontSize="13.5"
+                               Foreground="{ThemeResource SubtleTextBrush}"
+                               VerticalAlignment="Center" Margin="4,4,0,0" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Click="OpenFolderBtn_Click" Height="34" CornerRadius="4" Padding="12,0" ToolTipService.ToolTip="打开下载保存目录">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+                            <TextBlock Text="打开目录" FontSize="13" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Click="DownloadSettingsBtn_Click" Height="34" CornerRadius="4" Padding="12,0" ToolTipService.ToolTip="配置下载音质、命名规则与查重策略">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconSettings}" FontSize="14" />
+                            <TextBlock Text="下载设置" FontSize="13" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="CancelAllBtn" Click="CancelAllBtn_Click" Height="34" CornerRadius="4" Padding="12,0" Visibility="Collapsed">
+                        <TextBlock Text="全部取消" FontSize="13" />
+                    </Button>
+
+                    <Button Click="ClearFinishedBtn_Click" Height="34" CornerRadius="4" Padding="12,0">
+                        <TextBlock Text="清除已完成" FontSize="13" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <SelectorBar x:Name="FilterTabs" Grid.Row="1" SelectionChanged="FilterTabs_SelectionChanged"
+                         Margin="-12,0,0,0" VerticalAlignment="Center">
+                <SelectorBarItem x:Name="TabAll" Text="全部" IsSelected="True" />
+                <SelectorBarItem x:Name="TabActive" Text="下载中" />
+                <SelectorBarItem x:Name="TabCompleted" Text="已完成" />
+                <SelectorBarItem x:Name="TabOther" Text="已跳过 / 失败" />
+            </SelectorBar>
+        </Grid>
+
+        <!-- Empty Hint -->
+        <StackPanel x:Name="EmptyStatePanel" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Visibility="Collapsed">
+            <FontIcon Glyph="&#xE896;" FontSize="36" Foreground="{ThemeResource SubtleTextBrush}" HorizontalAlignment="Center" />
+            <TextBlock x:Name="EmptyHintText" Text="暂无下载任务，在歌单、搜索或播放页点击下载即可查看实时进度。"
+                       FontSize="14" Foreground="{ThemeResource SubtleTextBrush}" HorizontalAlignment="Center" />
+        </StackPanel>
+
+        <!-- Virtualized Download Task List -->
+        <ListView x:Name="DownloadsListView"
+                  Padding="16,0,16,0"
+                  SelectionMode="None"
+                  IsItemClickEnabled="False"
+                  ShowsScrollingPlaceholders="False">
+            <ListView.Header>
+                <Border Height="160" />
+            </ListView.Header>
+
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                </Style>
+            </ListView.ItemContainerStyle>
+
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="models:DownloadTaskItem">
+                    <Border Background="{ThemeResource DefaultListBackgroundBrush}"
+                            BorderBrush="{ThemeResource DefaultListBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,10"
+                            Margin="0,0,0,8">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Album Cover -->
+                            <Border Grid.Column="0" Width="48" Height="48" CornerRadius="4"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource DefaultListBackgroundBrush}">
+                                <Image Source="{x:Bind CoverThumb}" Stretch="UniformToFill" />
+                            </Border>
+
+                            <!-- Title, Artist, Status & Live ProgressBar -->
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind Title}" FontSize="14.5" FontWeight="SemiBold"
+                                               CharacterSpacing="-20" TextTrimming="CharacterEllipsis" MaxWidth="420" />
+                                    <Border Background="{ThemeResource BrandAccentSoftBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind QualityLabel, Mode=OneWay}" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{ThemeResource BrandAccentBrush}" />
+                                    </Border>
+                                    <Border Background="{ThemeResource MutedRowHoverBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind StatusBadgeText, Mode=OneWay}" FontSize="11"
+                                                   Foreground="{ThemeResource SubtleTextBrush}" />
+                                    </Border>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <TextBlock Text="{x:Bind Subtitle}" FontSize="12" CharacterSpacing="-20"
+                                               Foreground="{ThemeResource SubtleTextBrush}" TextTrimming="CharacterEllipsis" MaxWidth="360" />
+                                    <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" />
+                                    <TextBlock Text="{x:Bind StatusDetail, Mode=OneWay}" FontSize="12"
+                                               Foreground="{ThemeResource SubtleTextBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind ProgressText, Mode=OneWay}" FontSize="12"
+                                               Foreground="{ThemeResource BrandAccentBrush}" />
+                                </StackPanel>
+
+                                <ProgressBar Minimum="0" Maximum="100"
+                                             Value="{x:Bind ProgressPercent, Mode=OneWay}"
+                                             Visibility="{x:Bind ProgressBarVisibility, Mode=OneWay}"
+                                             Margin="0,3,0,0" />
+                            </StackPanel>
+
+                            <!-- Row Actions: Cancel / Retry / Locate / Remove -->
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <Button Click="CancelTaskBtn_Click" Tag="{x:Bind}"
+                                        Visibility="{x:Bind ActiveVisibility, Mode=OneWay}"
+                                        Width="34" Height="34" CornerRadius="17" Padding="0"
+                                        Background="Transparent" BorderThickness="0"
+                                        ToolTipService.ToolTip="取消下载">
+                                    <FontIcon Glyph="&#xE711;" FontSize="14" />
+                                </Button>
+
+                                <Button Click="RetryTaskBtn_Click" Tag="{x:Bind}"
+                                        Visibility="{x:Bind RetryVisibility, Mode=OneWay}"
+                                        Width="34" Height="34" CornerRadius="17" Padding="0"
+                                        Background="Transparent" BorderThickness="0"
+                                        ToolTipService.ToolTip="重试下载">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                </Button>
+
+                                <Button Click="LocateFileBtn_Click" Tag="{x:Bind}"
+                                        Visibility="{x:Bind LocateVisibility, Mode=OneWay}"
+                                        Width="34" Height="34" CornerRadius="17" Padding="0"
+                                        Background="Transparent" BorderThickness="0"
+                                        ToolTipService.ToolTip="在资源管理器中定位文件">
+                                    <FontIcon Glyph="&#xE8B7;" FontSize="15" />
+                                </Button>
+
+                                <Button Click="RemoveTaskBtn_Click" Tag="{x:Bind}"
+                                        Width="34" Height="34" CornerRadius="17" Padding="0"
+                                        Background="Transparent" BorderThickness="0"
+                                        ToolTipService.ToolTip="移除此记录">
+                                    <FontIcon FontFamily="{StaticResource FluentIcons}"
+                                              Glyph="{StaticResource FluentFontIconDelete}"
+                                              FontSize="15" Foreground="{ThemeResource SubtleTextBrush}" />
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+
+            <ListView.Footer>
+                <Border Height="104" />
+            </ListView.Footer>
+        </ListView>
+    </Grid>
+</Page>

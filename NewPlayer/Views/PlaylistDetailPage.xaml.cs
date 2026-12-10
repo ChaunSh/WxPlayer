@@ -190,9 +190,9 @@ public sealed partial class PlaylistDetailPage : Page
     {
         if (_displayedTracks.Count == 0) return;
         var list = _displayedTracks.ToList();
-        App.MainWindowInstance?.ShowToast($"已开始批量下载 {list.Count} 首歌曲至下载目录...");
-        var (ok, fail) = await AppServices.Download.DownloadBatchAsync(list);
-        App.MainWindowInstance?.ShowToast($"批量下载完成：成功 {ok} 首，失败 {fail} 首。",
+        App.MainWindowInstance?.ShowToast($"已将 {list.Count} 首歌曲加入下载队列，可在侧边栏「下载管理」查看实时进度。");
+        var (ok, skipped, fail) = await AppServices.Download.DownloadBatchAsync(list);
+        App.MainWindowInstance?.ShowToast($"批量下载完成：成功 {ok} 首，跳过 {skipped} 首，失败 {fail} 首。",
             fail == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
     }
 }

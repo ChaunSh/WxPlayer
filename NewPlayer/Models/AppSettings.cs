@@ -22,6 +22,9 @@ public sealed class AppSettings
     public string DownloadQuality { get; set; } = "lossless";
     public string DownloadFileNamePattern { get; set; } = "{artist} - {title}";
     public bool DownloadLyricsWithSong { get; set; } = true;
+    // Duplicate file handling: "Skip" | "Overwrite" | "Rename" | "UpgradeQuality"
+    public string DownloadDuplicatePolicy { get; set; } = "Skip";
+    public bool EmbedMetadataAndCover { get; set; } = true;
 
     // HyPlayer-compatible network & anti-risk-control settings
     public string? XRealIP { get; set; } = null;

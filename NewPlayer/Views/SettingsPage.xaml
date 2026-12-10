@@ -257,11 +257,44 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="同时下载同步歌词 (.lrc)" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="下载歌曲时自动在同目录生成同名 .lrc 歌词文件（含翻译）" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="重复文件处理策略" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="下载前自动检索下载队列与本地目录（跨格式查重），避免重复下载" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="SwDownloadLyrics" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关" Toggled="DownloadToggle_Toggled" />
+                            <ComboBox x:Name="DownloadDuplicatePolicyCombo" Grid.Column="1" VerticalAlignment="Center" Width="220" SelectionChanged="DownloadSetting_Changed">
+                                <ComboBoxItem Content="跳过已存在文件（推荐）" Tag="Skip" />
+                                <ComboBoxItem Content="覆盖已有文件" Tag="Overwrite" />
+                                <ComboBoxItem Content="自动重命名保留副本" Tag="Rename" />
+                                <ComboBoxItem Content="仅当新音质更高时覆盖" Tag="UpgradeQuality" />
+                            </ComboBox>
                         </Grid>
+                    </Border>
+
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnSpacing="20">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="写入歌曲元数据标签与内嵌专辑封面" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="为下载的 FLAC / MP3 自动写入歌名、歌手、专辑、音轨号、歌词并内嵌高清专辑封面" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwEmbedMetadata" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关" Toggled="DownloadToggle_Toggled" />
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnSpacing="20">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="同时下载同步歌词 (.lrc)" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="下载歌曲时自动在同目录生成同名 .lrc 歌词文件（含翻译）" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwDownloadLyrics" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关" Toggled="DownloadToggle_Toggled" />
+                            </Grid>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
 

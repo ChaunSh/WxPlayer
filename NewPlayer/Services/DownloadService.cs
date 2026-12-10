@@ -1,31 +1,64 @@
+using System.Collections.ObjectModel;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.UI.Dispatching;
 using NewPlayer.Models;
 
 namespace NewPlayer.Services;
 
 /// <summary>
-/// Streaming song download manager with customizable filename templates, independent Chinese audio quality,
-/// and optional synchronized .lrc lyric export. Uses streaming I/O for minimal memory footprint.
+/// Full-featured streaming download manager with:
+/// - Real-time progress tracking (ObservableCollection for DownloadManagerPage)
+/// - Queue + local disk duplicate detection & configurable duplicate policies (Skip / Overwrite / Rename / UpgradeQuality)
+/// - Embedded audio metadata & album cover tagging (FLAC VorbisComment+Picture / MP3 ID3v2.3+APIC)
+/// - Optional synchronized .lrc sidecar export
 /// </summary>
 public sealed class DownloadService
 {
+    private static readonly string[] AudioExtensions = [".flac", ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus"];
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
+
     private readonly NeteaseService _netease;
     private readonly SettingsService _settings;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(10) };
+    private readonly DiskCacheService _cache;
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(15) };
     private readonly SemaphoreSlim _concurrency = new(2, 2);
+    private readonly object _listLock = new();
+    private readonly string _historyPath;
 
-    private int _activeCount;
-    private int _completedCount;
+    private DispatcherQueue? _uiDispatcher;
 
-    public int ActiveCount => _activeCount;
-    public int CompletedCount => _completedCount;
+    public ObservableCollection<DownloadTaskItem> Tasks { get; } = [];
+    public event Action<int>? ActiveCountChanged;
     public event Action<string, bool>? DownloadProgressChanged;
 
-    public DownloadService(NeteaseService netease, SettingsService settings)
+    public int ActiveCount
+    {
+        get
+        {
+            lock (_listLock)
+                return Tasks.Count(t => t.IsActive);
+        }
+    }
+
+    public DownloadService(NeteaseService netease, SettingsService settings, DiskCacheService cache)
     {
         _netease = netease;
         _settings = settings;
+        _cache = cache;
+        _historyPath = Path.Combine(_settings.DataDirectory, "downloads.json");
+        LoadSavedTasks();
+    }
+
+    public void AttachUiDispatcher(DispatcherQueue dispatcher) => _uiDispatcher = dispatcher;
+
+    private void RunOnUi(Action action)
+    {
+        if (_uiDispatcher is not null && !_uiDispatcher.HasThreadAccess)
+            _uiDispatcher.TryEnqueue(() => action());
+        else
+            action();
     }
 
     public string GetResolvedDownloadFolder()
@@ -38,7 +71,7 @@ public sealed class DownloadService
         return dir;
     }
 
-    public static string BuildFileName(TrackItem track, string? pattern, string extension)
+    public static string BuildBaseName(TrackItem track, string? pattern)
     {
         var tpl = string.IsNullOrWhiteSpace(pattern) ? "{artist} - {title}" : pattern.Trim();
         string indexStr = track.DisplayIndex > 0 ? track.DisplayIndex.ToString("D2") : "01";
@@ -53,10 +86,14 @@ public sealed class DownloadService
             raw = SanitizeFileName($"{track.Artists} - {track.Name}");
         if (string.IsNullOrWhiteSpace(raw))
             raw = track.Id;
+        return raw;
+    }
 
+    public static string BuildFileName(TrackItem track, string? pattern, string extension)
+    {
         var ext = extension.TrimStart('.');
         if (string.IsNullOrWhiteSpace(ext)) ext = "mp3";
-        return $"{raw}.{ext}";
+        return $"{BuildBaseName(track, pattern)}.{ext}";
     }
 
     public static string PreviewFileName(string? pattern, string? qualityKey)
@@ -68,95 +105,527 @@ public sealed class DownloadService
             Artists = "洛天依",
             AlbumName = "平庸者的自白"
         };
-        var ext = GuessExtensionForQuality(qualityKey);
-        return BuildFileName(sample, pattern, ext);
+        return BuildFileName(sample, pattern, GuessExtensionForQuality(qualityKey));
     }
 
-    public async Task<(bool Ok, string Message)> DownloadTrackAsync(TrackItem track, CancellationToken ct = default)
+    public Task<(bool Ok, string Message)> DownloadTrackAsync(TrackItem track)
     {
-        Interlocked.Increment(ref _activeCount);
-        DownloadProgressChanged?.Invoke($"开始下载《{track.Name}》...", false);
-        await _concurrency.WaitAsync(ct);
+        // In-flight queue deduplication
+        lock (_listLock)
+        {
+            if (Tasks.Any(t => t.Track.Id == track.Id && t.IsActive))
+                return Task.FromResult((false, $"《{track.Name}》已在下载队列中。"));
+        }
+
+        var desiredQuality = string.IsNullOrWhiteSpace(_settings.Settings.DownloadQuality)
+            ? "lossless"
+            : _settings.Settings.DownloadQuality;
+
+        var item = new DownloadTaskItem
+        {
+            Track = CloneTrack(track),
+            Status = DownloadTaskStatus.Queued,
+            QualityLabel = AudioQualityHelper.ToChineseName(desiredQuality),
+            StatusDetail = "等待下载...",
+            Cts = new CancellationTokenSource()
+        };
+
+        RunOnUi(() =>
+        {
+            lock (_listLock) Tasks.Insert(0, item);
+            NotifyActiveCount();
+        });
+
+        return ExecuteTaskAsync(item);
+    }
+
+    public async Task<(int Success, int Skipped, int Failed)> DownloadBatchAsync(IReadOnlyList<TrackItem> tracks)
+    {
+        var jobs = new List<Task<(bool Ok, DownloadTaskStatus FinalStatus)>>();
+        foreach (var track in tracks)
+        {
+            bool alreadyActive;
+            lock (_listLock)
+                alreadyActive = Tasks.Any(t => t.Track.Id == track.Id && t.IsActive);
+            if (alreadyActive) continue;
+
+            var desiredQuality = string.IsNullOrWhiteSpace(_settings.Settings.DownloadQuality)
+                ? "lossless"
+                : _settings.Settings.DownloadQuality;
+
+            var item = new DownloadTaskItem
+            {
+                Track = CloneTrack(track),
+                Status = DownloadTaskStatus.Queued,
+                QualityLabel = AudioQualityHelper.ToChineseName(desiredQuality),
+                StatusDetail = "等待下载...",
+                Cts = new CancellationTokenSource()
+            };
+
+            RunOnUi(() =>
+            {
+                lock (_listLock) Tasks.Insert(0, item);
+                NotifyActiveCount();
+            });
+
+            jobs.Add(ExecuteTaskAsync(item).ContinueWith(t => (t.Result.Ok, item.Status)));
+        }
+
+        var results = await Task.WhenAll(jobs);
+        int ok = results.Count(r => r.FinalStatus == DownloadTaskStatus.Completed);
+        int skipped = results.Count(r => r.FinalStatus == DownloadTaskStatus.Skipped);
+        int failed = results.Count(r => r.FinalStatus is DownloadTaskStatus.Failed or DownloadTaskStatus.Canceled);
+        return (ok, skipped, failed);
+    }
+
+    public void CancelTask(DownloadTaskItem item)
+    {
+        try { item.Cts?.Cancel(); } catch { }
+    }
+
+    public void CancelAllActive()
+    {
+        List<DownloadTaskItem> active;
+        lock (_listLock) active = Tasks.Where(t => t.IsActive).ToList();
+        foreach (var t in active)
+        {
+            try { t.Cts?.Cancel(); } catch { }
+        }
+    }
+
+    public void RetryTask(DownloadTaskItem item)
+    {
+        if (item.IsActive) return;
+        item.Cts?.Dispose();
+        item.Cts = new CancellationTokenSource();
+        RunOnUi(() =>
+        {
+            item.Status = DownloadTaskStatus.Queued;
+            item.ProgressPercent = 0;
+            item.BytesReceived = 0;
+            item.TotalBytes = 0;
+            item.StatusDetail = "等待重新下载...";
+            NotifyActiveCount();
+        });
+        _ = ExecuteTaskAsync(item);
+    }
+
+    public void RemoveTask(DownloadTaskItem item)
+    {
+        CancelTask(item);
+        RunOnUi(() =>
+        {
+            lock (_listLock) Tasks.Remove(item);
+            NotifyActiveCount();
+            SaveTasks();
+        });
+    }
+
+    public void ClearFinishedTasks()
+    {
+        RunOnUi(() =>
+        {
+            lock (_listLock)
+            {
+                for (int i = Tasks.Count - 1; i >= 0; i--)
+                {
+                    if (!Tasks[i].IsActive)
+                        Tasks.RemoveAt(i);
+                }
+            }
+            SaveTasks();
+        });
+    }
+
+    private async Task<(bool Ok, string Message)> ExecuteTaskAsync(DownloadTaskItem item)
+    {
+        var ct = item.Cts?.Token ?? CancellationToken.None;
+        string? tempPath = null;
+        bool slotAcquired = false;
+
         try
         {
+            await _concurrency.WaitAsync(ct);
+            slotAcquired = true;
+
+            var track = item.Track;
+            var dir = GetResolvedDownloadFolder();
+            var baseName = BuildBaseName(track, _settings.Settings.DownloadFileNamePattern);
+            var policy = string.IsNullOrWhiteSpace(_settings.Settings.DownloadDuplicatePolicy)
+                ? "Skip"
+                : _settings.Settings.DownloadDuplicatePolicy;
+
+            // Fast pre-download duplicate check for Skip policy (saves API call & bandwidth!)
+            var existingPreCheck = FindExistingAudioFile(dir, baseName);
+            if (existingPreCheck is not null && string.Equals(policy, "Skip", StringComparison.OrdinalIgnoreCase))
+            {
+                var skipMsg = $"已跳过《{track.Name}》（本地已存在：{Path.GetFileName(existingPreCheck)}）";
+                RunOnUi(() =>
+                {
+                    item.FilePath = existingPreCheck;
+                    item.ProgressPercent = 100;
+                    item.Status = DownloadTaskStatus.Skipped;
+                    item.StatusDetail = $"本地已存在（{Path.GetFileName(existingPreCheck)}）";
+                });
+                DownloadProgressChanged?.Invoke(skipMsg, true);
+                return (true, skipMsg);
+            }
+
+            RunOnUi(() =>
+            {
+                item.Status = DownloadTaskStatus.Downloading;
+                item.StatusDetail = "正在解析音源链接...";
+            });
+
             var desiredQuality = string.IsNullOrWhiteSpace(_settings.Settings.DownloadQuality)
                 ? "lossless"
                 : _settings.Settings.DownloadQuality;
 
             var (url, actualLevel, isTrial, err) = await _netease.GetSongUrlAsync(track.Id, desiredQuality);
+            ct.ThrowIfCancellationRequested();
+
             if (string.IsNullOrWhiteSpace(url))
             {
                 var failMsg = $"下载失败《{track.Name}》：{err ?? "无法获取音频链接"}";
+                RunOnUi(() =>
+                {
+                    item.Status = DownloadTaskStatus.Failed;
+                    item.StatusDetail = err ?? "无法获取音频链接";
+                });
                 DownloadProgressChanged?.Invoke(failMsg, true);
                 return (false, failMsg);
             }
 
-            string ext = ExtractExtensionFromUrl(url, actualLevel ?? desiredQuality);
-            string dir = GetResolvedDownloadFolder();
-            string fileName = BuildFileName(track, _settings.Settings.DownloadFileNamePattern, ext);
-            string targetPath = Path.Combine(dir, fileName);
-            string tempPath = targetPath + ".downloading";
+            var resolvedQualityName = AudioQualityHelper.ToChineseName(actualLevel ?? desiredQuality);
+            var ext = ExtractExtensionFromUrl(url, actualLevel ?? desiredQuality);
+            var targetFileName = $"{baseName}.{ext}";
+            var targetPath = Path.Combine(dir, targetFileName);
+
+            RunOnUi(() => item.QualityLabel = isTrial ? $"{resolvedQualityName} (试听)" : resolvedQualityName);
 
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             resp.EnsureSuccessStatusCode();
 
+            long totalBytes = resp.Content.Headers.ContentLength ?? 0;
+
+            // Evaluate duplicate policy with exact resolved extension & content length
+            var existingFile = FindExistingAudioFile(dir, baseName, ext);
+            if (existingFile is not null)
+            {
+                if (string.Equals(policy, "Skip", StringComparison.OrdinalIgnoreCase))
+                {
+                    var skipMsg = $"已跳过《{track.Name}》（本地已存在：{Path.GetFileName(existingFile)}）";
+                    RunOnUi(() =>
+                    {
+                        item.FilePath = existingFile;
+                        item.ProgressPercent = 100;
+                        item.Status = DownloadTaskStatus.Skipped;
+                        item.StatusDetail = $"本地已存在（{Path.GetFileName(existingFile)}）";
+                    });
+                    DownloadProgressChanged?.Invoke(skipMsg, true);
+                    return (true, skipMsg);
+                }
+                else if (string.Equals(policy, "UpgradeQuality", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!ShouldUpgradeExistingFile(existingFile, ext, totalBytes))
+                    {
+                        var skipMsg = $"已跳过《{track.Name}》（现有文件音质不低于本次下载）";
+                        RunOnUi(() =>
+                        {
+                            item.FilePath = existingFile;
+                            item.ProgressPercent = 100;
+                            item.Status = DownloadTaskStatus.Skipped;
+                            item.StatusDetail = $"保留现有高音质文件（{Path.GetFileName(existingFile)}）";
+                        });
+                        DownloadProgressChanged?.Invoke(skipMsg, true);
+                        return (true, skipMsg);
+                    }
+                }
+                else if (string.Equals(policy, "Rename", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetPath = MakeUniqueFilePath(dir, baseName, ext);
+                    targetFileName = Path.GetFileName(targetPath);
+                }
+            }
+
+            tempPath = targetPath + $".{item.TaskId[..6]}.downloading";
+            RunOnUi(() =>
+            {
+                item.TotalBytes = totalBytes;
+                item.BytesReceived = 0;
+                item.ProgressPercent = 0;
+                item.StatusDetail = "正在下载音频流...";
+            });
+
+            // Stream audio chunks to disk with throttled real-time UI progress updates
+            var buffer = new byte[81920];
+            long received = 0;
+            long lastUiTick = Environment.TickCount64;
+
             await using (var remoteStream = await resp.Content.ReadAsStreamAsync(ct))
             await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                await remoteStream.CopyToAsync(fileStream, 81920, ct);
+                int n;
+                while ((n = await remoteStream.ReadAsync(buffer, ct)) > 0)
+                {
+                    await fileStream.WriteAsync(buffer.AsMemory(0, n), ct);
+                    received += n;
+
+                    long now = Environment.TickCount64;
+                    if (now - lastUiTick >= 100 || (totalBytes > 0 && received >= totalBytes))
+                    {
+                        lastUiTick = now;
+                        long snapRecv = received;
+                        double pct = totalBytes > 0 ? Math.Clamp(snapRecv * 100.0 / totalBytes, 0, 100) : 0;
+                        RunOnUi(() =>
+                        {
+                            item.BytesReceived = snapRecv;
+                            item.ProgressPercent = pct;
+                            item.StatusDetail = totalBytes > 0 ? $"下载中 {pct:F0}%" : "下载中...";
+                        });
+                    }
+                }
             }
 
-            if (File.Exists(targetPath)) File.Delete(targetPath);
-            File.Move(tempPath, targetPath);
-
-            if (_settings.Settings.DownloadLyricsWithSong)
+            // Fetch lyrics once if needed for either .lrc export or embedded metadata
+            ParsedLyrics? parsedLyrics = null;
+            string? lrcText = null;
+            if (_settings.Settings.DownloadLyricsWithSong || _settings.Settings.EmbedMetadataAndCover)
             {
                 try
                 {
-                    var lyrics = await _netease.GetLyricsAsync(track.Id);
-                    if (lyrics.Lines.Count > 0)
-                    {
-                        var lrcPath = Path.ChangeExtension(targetPath, ".lrc");
-                        await File.WriteAllTextAsync(lrcPath, FormatLrc(lyrics), Encoding.UTF8, ct);
-                    }
+                    parsedLyrics = await _netease.GetLyricsAsync(track.Id);
+                    if (parsedLyrics.Lines.Count > 0)
+                        lrcText = FormatLrc(parsedLyrics);
                 }
                 catch { }
             }
 
-            Interlocked.Increment(ref _completedCount);
-            var qName = AudioQualityHelper.ToChineseName(actualLevel ?? desiredQuality);
-            var trialSuffix = isTrial ? "（试听片段）" : string.Empty;
-            var okMsg = $"已下载《{fileName}》（{qName}{trialSuffix}）";
+            // Write embedded audio metadata tags + album cover artwork
+            if (_settings.Settings.EmbedMetadataAndCover)
+            {
+                RunOnUi(() =>
+                {
+                    item.Status = DownloadTaskStatus.Tagging;
+                    item.ProgressPercent = 100;
+                    item.StatusDetail = "正在写入元数据标签与专辑封面...";
+                });
+
+                byte[]? coverBytes = await FetchCoverBytesAsync(track.CoverUrl, ct);
+                var tagMeta = new AudioTagMetadata(
+                    Title: track.Name,
+                    Artist: track.Artists,
+                    Album: track.AlbumName,
+                    TrackNumber: track.DisplayIndex,
+                    Lyrics: lrcText,
+                    CoverBytes: coverBytes);
+
+                try
+                {
+                    await AudioTagWriter.WriteTagsAsync(tempPath, tagMeta, ct);
+                }
+                catch { /* Keep audio file intact even if exotic container rejects tagging */ }
+            }
+
+            // If overwriting/upgrading and existing file had a different extension, remove old file
+            if (existingFile is not null &&
+                !string.Equals(existingFile, targetPath, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(policy, "Overwrite", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(policy, "UpgradeQuality", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { File.Delete(existingFile); } catch { }
+            }
+
+            File.Move(tempPath, targetPath, overwrite: true);
+            tempPath = null;
+
+            if (_settings.Settings.DownloadLyricsWithSong && !string.IsNullOrWhiteSpace(lrcText))
+            {
+                try
+                {
+                    var lrcPath = Path.ChangeExtension(targetPath, ".lrc");
+                    await File.WriteAllTextAsync(lrcPath, lrcText, Encoding.UTF8, ct);
+                }
+                catch { }
+            }
+
+            var okMsg = $"已下载《{targetFileName}》（{item.QualityLabel}）";
+            RunOnUi(() =>
+            {
+                item.FilePath = targetPath;
+                item.BytesReceived = received;
+                if (item.TotalBytes <= 0) item.TotalBytes = received;
+                item.ProgressPercent = 100;
+                item.Status = DownloadTaskStatus.Completed;
+                item.StatusDetail = _settings.Settings.EmbedMetadataAndCover
+                    ? "下载完成（已写入标签与封面）"
+                    : "下载完成";
+            });
             DownloadProgressChanged?.Invoke(okMsg, true);
             return (true, okMsg);
         }
+        catch (OperationCanceledException)
+        {
+            RunOnUi(() =>
+            {
+                item.Status = DownloadTaskStatus.Canceled;
+                item.StatusDetail = "已取消下载";
+            });
+            return (false, $"已取消下载《{item.Title}》");
+        }
         catch (Exception ex)
         {
-            var failMsg = $"下载失败《{track.Name}》：{ex.Message}";
+            var failMsg = $"下载失败《{item.Title}》：{ex.Message}";
+            RunOnUi(() =>
+            {
+                item.Status = DownloadTaskStatus.Failed;
+                item.StatusDetail = $"失败：{ex.Message}";
+            });
             DownloadProgressChanged?.Invoke(failMsg, true);
             return (false, failMsg);
         }
         finally
         {
-            _concurrency.Release();
-            Interlocked.Decrement(ref _activeCount);
+            if (!string.IsNullOrWhiteSpace(tempPath) && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+            if (slotAcquired) _concurrency.Release();
+            RunOnUi(() =>
+            {
+                NotifyActiveCount();
+                SaveTasks();
+            });
         }
     }
 
-    public async Task<(int Success, int Failed)> DownloadBatchAsync(IReadOnlyList<TrackItem> tracks, CancellationToken ct = default)
+    private async Task<byte[]?> FetchCoverBytesAsync(string? coverUrl, CancellationToken ct)
     {
-        int ok = 0, fail = 0;
-        foreach (var track in tracks)
+        if (string.IsNullOrWhiteSpace(coverUrl)) return null;
+        try
         {
-            if (ct.IsCancellationRequested) break;
-            var (res, _) = await DownloadTrackAsync(track, ct);
-            if (res) ok++;
-            else fail++;
+            var cachedPath = await _cache.GetOrFetchCoverPathAsync(coverUrl, 800, ct);
+            if (!string.IsNullOrWhiteSpace(cachedPath) && File.Exists(cachedPath))
+            {
+                var bytes = await File.ReadAllBytesAsync(cachedPath, ct);
+                if (bytes.Length > 16) return bytes;
+            }
         }
-        return (ok, fail);
+        catch { }
+
+        try
+        {
+            var sizedUrl = ImageUrlHelper.Resize(coverUrl, 800);
+            return await _http.GetByteArrayAsync(sizedUrl, ct);
+        }
+        catch
+        {
+            return null;
+        }
     }
+
+    private static string? FindExistingAudioFile(string dir, string baseName, string? preferredExt = null)
+    {
+        if (!string.IsNullOrWhiteSpace(preferredExt))
+        {
+            var exact = Path.Combine(dir, $"{baseName}.{preferredExt.TrimStart('.')}");
+            if (File.Exists(exact)) return exact;
+        }
+
+        foreach (var ext in AudioExtensions)
+        {
+            var candidate = Path.Combine(dir, baseName + ext);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static bool ShouldUpgradeExistingFile(string existingPath, string newExt, long newContentLength)
+    {
+        int oldTier = GetExtensionQualityTier(Path.GetExtension(existingPath));
+        int newTier = GetExtensionQualityTier("." + newExt.TrimStart('.'));
+        if (newTier > oldTier) return true;
+        if (newTier < oldTier) return false;
+        try
+        {
+            long oldLen = new FileInfo(existingPath).Length;
+            return newContentLength > oldLen + 65536; // Significantly larger (higher bitrate/Hi-Res)
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static int GetExtensionQualityTier(string ext) => ext.ToLowerInvariant() switch
+    {
+        ".flac" or ".wav" or ".ape" => 3,
+        ".m4a" or ".aac" => 2,
+        _ => 1
+    };
+
+    private static string MakeUniqueFilePath(string dir, string baseName, string ext)
+    {
+        var cleanExt = ext.TrimStart('.');
+        for (int i = 1; i <= 999; i++)
+        {
+            var candidate = Path.Combine(dir, $"{baseName} ({i}).{cleanExt}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+        return Path.Combine(dir, $"{baseName} ({Guid.NewGuid().ToString("N")[..6]}).{cleanExt}");
+    }
+
+    private void NotifyActiveCount() => ActiveCountChanged?.Invoke(ActiveCount);
+
+    private void LoadSavedTasks()
+    {
+        try
+        {
+            if (!File.Exists(_historyPath)) return;
+            var saved = JsonSerializer.Deserialize<List<DownloadTaskItem>>(File.ReadAllText(_historyPath), JsonOptions);
+            if (saved is null) return;
+            foreach (var t in saved.Take(200))
+            {
+                if (t.IsActive)
+                {
+                    t.Status = DownloadTaskStatus.Canceled;
+                    t.StatusDetail = "上次退出时中断";
+                }
+                Tasks.Add(t);
+            }
+        }
+        catch { }
+    }
+
+    private void SaveTasks()
+    {
+        try
+        {
+            List<DownloadTaskItem> snapshot;
+            lock (_listLock)
+                snapshot = Tasks.Where(t => !t.IsActive).Take(200).ToList();
+            Directory.CreateDirectory(_settings.DataDirectory);
+            File.WriteAllText(_historyPath, JsonSerializer.Serialize(snapshot, JsonOptions));
+        }
+        catch { }
+    }
+
+    private static TrackItem CloneTrack(TrackItem t) => new()
+    {
+        DisplayIndex = t.DisplayIndex,
+        Id = t.Id,
+        Name = t.Name,
+        Artists = t.Artists,
+        PrimaryArtistId = t.PrimaryArtistId,
+        AlbumName = t.AlbumName,
+        AlbumId = t.AlbumId,
+        CoverUrl = t.CoverUrl,
+        DurationMs = t.DurationMs,
+        IsVip = t.IsVip,
+        IsCloudTrack = t.IsCloudTrack
+    };
 
     private static string FormatLrc(ParsedLyrics lyrics)
     {

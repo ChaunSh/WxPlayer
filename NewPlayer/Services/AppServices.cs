@@ -9,6 +9,6 @@ public static class AppServices
     public static DiskCacheService Cache { get; } = new(Settings);
     public static NeteaseService Netease { get; } = new(Settings, Cache);
     public static AudioPlaybackService Playback { get; } = new(Netease, Settings, Cache);
-    public static DownloadService Download { get; } = new(Netease, Settings);
+    public static DownloadService Download { get; } = new(Netease, Settings, Cache);
     public static TrayAndHotkeyService Tray { get; } = new();
 }

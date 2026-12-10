@@ -27,9 +27,16 @@ public sealed partial class SettingsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e.Parameter as string == "desktop-lyric" && SettingsTabs is not null && TabLyricCommon is not null)
+        if (SettingsTabs is null) return;
+        var param = e.Parameter as string;
+        if (param == "desktop-lyric" && TabLyricCommon is not null)
         {
             SettingsTabs.SelectedItem = TabLyricCommon;
+            UpdateTabVisibility();
+        }
+        else if (param == "download" && TabDownload is not null)
+        {
+            SettingsTabs.SelectedItem = TabDownload;
             UpdateTabVisibility();
         }
     }
@@ -76,11 +83,13 @@ public sealed partial class SettingsPage : Page
 
             // Download settings
             SelectComboByTag(DownloadQualityCombo, s.DownloadQuality);
+            SelectComboByTag(DownloadDuplicatePolicyCombo, s.DownloadDuplicatePolicy);
             TxtDownloadFolder.Text = AppServices.Download.GetResolvedDownloadFolder();
             TxtDownloadNamingPattern.Text = string.IsNullOrWhiteSpace(s.DownloadFileNamePattern)
                 ? "{artist} - {title}"
                 : s.DownloadFileNamePattern;
             SyncNamingPresetCombo(TxtDownloadNamingPattern.Text);
+            SwEmbedMetadata.IsOn = s.EmbedMetadataAndCover;
             SwDownloadLyrics.IsOn = s.DownloadLyricsWithSong;
             RefreshDownloadPreview();
 
@@ -383,7 +392,9 @@ public sealed partial class SettingsPage : Page
     private void DownloadSetting_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || !IsLoaded) return;
-        AppServices.Settings.Settings.DownloadQuality = (DownloadQualityCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "lossless";
+        var s = AppServices.Settings.Settings;
+        s.DownloadQuality = (DownloadQualityCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "lossless";
+        s.DownloadDuplicatePolicy = (DownloadDuplicatePolicyCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Skip";
         AppServices.Settings.SaveSettings();
         RefreshDownloadPreview();
     }
@@ -422,7 +433,9 @@ public sealed partial class SettingsPage : Page
     private void DownloadToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loading || !IsLoaded) return;
-        AppServices.Settings.Settings.DownloadLyricsWithSong = SwDownloadLyrics.IsOn;
+        var s = AppServices.Settings.Settings;
+        s.EmbedMetadataAndCover = SwEmbedMetadata.IsOn;
+        s.DownloadLyricsWithSong = SwDownloadLyrics.IsOn;
         AppServices.Settings.SaveSettings();
     }
 

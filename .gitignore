@@ -1,9 +1,12 @@
 # Build outputs
 bin/
 obj/
+publish/
+installer/Output/
 NewPlayer_Build*/
 NewPlayer_Latest*/
 NewPlayer_v2*/
+NewPlayer_v3*/
 NewPlayer_LE*/
 Release*/
 *.xbf

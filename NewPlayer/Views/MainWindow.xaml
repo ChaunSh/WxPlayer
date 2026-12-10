@@ -84,6 +84,14 @@
                         <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconClockFilled}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem x:Name="NavDownloads" Content="下载管理" Tag="downloads">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE896;" />
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge x:Name="DownloadsActiveBadge" Visibility="Collapsed" Value="0" />
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
 
                 <NavigationViewItem Height="16" IsEnabled="False" />
 
