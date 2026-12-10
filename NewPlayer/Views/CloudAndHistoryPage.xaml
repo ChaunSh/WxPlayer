@@ -1,0 +1,150 @@
+<Page x:Class="NewPlayer.Views.CloudAndHistoryPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:models="using:NewPlayer.Models"
+      Background="Transparent">
+    <Grid>
+        <!-- Exact LyricEase Sticky Frosted Header (Height 96, Padding 48,0,32,0, Upload + Play + Clear Buttons) -->
+        <Grid Height="96" Padding="48,0,32,0" ColumnSpacing="12"
+              VerticalAlignment="Top" HorizontalAlignment="Stretch"
+              Background="{ThemeResource DefaultStickyHeaderBackgroundBrush}"
+              Canvas.ZIndex="1">
+            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <TextBlock x:Name="PageTitleText" Text="我的音乐云盘" Style="{StaticResource LyricEasePageTitleStyle}" />
+                <ProgressRing x:Name="LoadingRing" IsActive="False" Width="20" Height="20" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <!-- Cloud Upload Button (visible in Cloud Drive mode) -->
+                <Button x:Name="UploadCloudBtn" Click="UploadCloudBtn_Click"
+                        Style="{StaticResource TealPillButtonStyle}"
+                        ToolTipService.ToolTip="上传本地音频文件到网易云音乐云盘">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE898;" FontSize="14" />
+                        <TextBlock Text="上传云盘" FontSize="13.5" />
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="ClearHistoryBtn" Click="ClearHistoryBtn_Click" Visibility="Collapsed"
+                        Style="{StaticResource LyricEaseCircleActionButtonStyle}"
+                        ToolTipService.ToolTip="清空最近播放">
+                    <FontIcon FontFamily="{StaticResource FluentIcons}"
+                              Glyph="{StaticResource FluentFontIconDelete}"
+                              FontSize="18" />
+                </Button>
+
+                <Button x:Name="PlayAllCircleBtn" Click="PlayAllBtn_Click"
+                        Style="{StaticResource LyricEaseCircleActionButtonStyle}"
+                        ToolTipService.ToolTip="播放全部">
+                    <FontIcon FontFamily="{StaticResource FluentIcons}"
+                              Glyph="{StaticResource FluentFontIconPlayFilled}"
+                              FontSize="20" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Empty State Overlay -->
+        <TextBlock x:Name="EmptyHintText"
+                   Text="暂无歌曲"
+                   Foreground="{ThemeResource SubtleTextBrush}"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   Visibility="Collapsed" />
+
+        <!-- Virtualized ListView (NO outer ScrollViewer -> minimal RAM!) -->
+        <ListView x:Name="TracksListView"
+                  Padding="16,0,16,0"
+                  SelectionMode="None"
+                  IsItemClickEnabled="True"
+                  ShowsScrollingPlaceholders="False"
+                  ItemClick="TracksListView_ItemClick">
+            <ListView.Header>
+                <Border Height="104" />
+            </ListView.Header>
+
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="MinHeight" Value="60" />
+                </Style>
+            </ListView.ItemContainerStyle>
+
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="models:TrackItem">
+                    <Border Background="{ThemeResource DefaultListBackgroundBrush}"
+                            BorderBrush="{ThemeResource DefaultListBorderBrush}"
+                            BorderThickness="1,0,1,1"
+                            CornerRadius="4"
+                            Margin="0,1">
+                        <Grid Height="58" Padding="8,0" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="30" />
+                                <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="3*" />
+                                <ColumnDefinition Width="2*" />
+                                <ColumnDefinition Width="3*" />
+                                <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="34" />
+                                <ColumnDefinition Width="34" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock Grid.Column="0" Text="{x:Bind IndexText}" FontSize="12"
+                                       Foreground="{ThemeResource SubtleTextBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+                            <Border Grid.Column="1" CornerRadius="4" Width="46" Height="46"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource DefaultListBackgroundBrush}">
+                                <Image Source="{x:Bind CoverThumb}" Stretch="UniformToFill" />
+                            </Border>
+
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock Text="{x:Bind Name}" FontSize="14" CharacterSpacing="-20" TextTrimming="CharacterEllipsis" />
+                                <FontIcon FontFamily="{StaticResource FluentIcons}"
+                                          Glyph="{StaticResource FluentFontIconCloudFilled}"
+                                          FontSize="14"
+                                          Foreground="{ThemeResource BrandAccentBrush}"
+                                          Visibility="{x:Bind IsCloudTrack}"
+                                          VerticalAlignment="Center" />
+                            </StackPanel>
+
+                            <TextBlock Grid.Column="3" Text="{x:Bind Artists}" FontSize="14" CharacterSpacing="-20"
+                                       Foreground="{ThemeResource SubtleTextBrush}"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+
+                            <TextBlock Grid.Column="4" Text="{x:Bind AlbumName}" FontSize="14" CharacterSpacing="-20"
+                                       Foreground="{ThemeResource SubtleTextBrush}"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+
+                            <TextBlock Grid.Column="5" Text="{x:Bind DurationText}" FontSize="12" CharacterSpacing="-20"
+                                       Foreground="{ThemeResource SubtleTextBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+                            <Button Grid.Column="6" Click="DownloadTrackBtn_Click" Tag="{x:Bind}"
+                                    Width="32" Height="32" CornerRadius="16" Padding="0"
+                                    Background="Transparent" BorderThickness="0"
+                                    ToolTipService.ToolTip="下载歌曲">
+                                <FontIcon Glyph="&#xE896;" FontSize="14" Foreground="{ThemeResource SubtleTextBrush}" />
+                            </Button>
+
+                            <Button Grid.Column="7" Click="DeleteCloudTrackBtn_Click" Tag="{x:Bind}"
+                                    Visibility="{x:Bind IsCloudTrack}"
+                                    Width="32" Height="32" CornerRadius="16" Padding="0"
+                                    Background="Transparent" BorderThickness="0"
+                                    ToolTipService.ToolTip="从云盘删除">
+                                <FontIcon FontFamily="{StaticResource FluentIcons}"
+                                          Glyph="{StaticResource FluentFontIconDelete}"
+                                          FontSize="14" Foreground="{ThemeResource SubtleTextBrush}" />
+                            </Button>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+
+            <ListView.Footer>
+                <Border Height="104" />
+            </ListView.Footer>
+        </ListView>
+    </Grid>
+</Page>

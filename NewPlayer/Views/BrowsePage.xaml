@@ -1,0 +1,189 @@
+<Page x:Class="NewPlayer.Views.BrowsePage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:models="using:NewPlayer.Models"
+      Background="Transparent">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Exact LyricEase BrowseView Header (Height 96, Padding 48,0,48,0, FontSize 24 Bold -20) -->
+        <Grid Grid.Row="0" Height="96" Padding="48,0,48,0" ColumnSpacing="12" Canvas.ZIndex="1">
+            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <TextBlock Text="浏览" Style="{StaticResource LyricEasePageTitleStyle}" />
+                <ProgressRing x:Name="LoadingRing" IsActive="True" Width="20" Height="20" VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1">
+            <StackPanel Padding="16,0,16,0" Spacing="12">
+                <!-- Exact LyricEase BannerFlipView (CornerRadius 8, #FF008B8B Badge) -->
+                <Grid x:Name="BannerHost" HorizontalAlignment="Center" Width="760" Height="240" Visibility="Collapsed">
+                    <FlipView x:Name="BannerFlipView" CornerRadius="8" Background="Transparent">
+                        <FlipView.ItemTemplate>
+                            <DataTemplate x:DataType="models:BannerItem">
+                                <Button Click="BannerItem_Click" Tag="{x:Bind}" Padding="0" Background="Transparent" BorderThickness="0"
+                                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                                    <Grid CornerRadius="8">
+                                        <Image Source="{x:Bind ImageUrl}" Stretch="UniformToFill" />
+                                        <Border HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                                Margin="8" Padding="8" CornerRadius="8"
+                                                Background="#FF008B8B">
+                                            <TextBlock Text="{x:Bind TypeTitle}" FontSize="14" Foreground="White" />
+                                        </Border>
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </FlipView.ItemTemplate>
+                    </FlipView>
+                </Grid>
+
+                <!-- Hot Playlists: Exact 2-Row Horizontal 200x250 LyricEase Cards -->
+                <StackPanel>
+                    <TextBlock Text="热门歌单" Style="{StaticResource LyricEaseSectionTitleStyle}" Margin="10" />
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                                  HorizontalScrollMode="Enabled"
+                                  VerticalScrollBarVisibility="Disabled"
+                                  VerticalScrollMode="Disabled"
+                                  Padding="6,0,6,14">
+                        <StackPanel Spacing="8">
+                            <ItemsRepeater x:Name="HotPlaylistsRow1">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Orientation="Horizontal" Spacing="10" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="models:PlaylistSummary">
+                                        <Button Click="PlaylistCard_Click" Tag="{x:Bind}"
+                                                Width="200" Height="250" Padding="0"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="8"
+                                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="200" />
+                                                    <RowDefinition Height="50" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0" CornerRadius="8" Background="{ThemeResource DefaultListBackgroundBrush}">
+                                                    <Image Source="{x:Bind CoverThumb}" Stretch="UniformToFill" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="3"
+                                                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                                CornerRadius="4" Padding="5" Margin="5"
+                                                                Background="{ThemeResource CardBadgeAcrylicBrush}">
+                                                        <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconPlay}" FontSize="14" />
+                                                        <TextBlock Text="{x:Bind PlayCountText}" FontSize="12" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="{x:Bind Name}"
+                                                           FontSize="14" FontWeight="Bold" CharacterSpacing="-20"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Margin="4,0" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+
+                            <ItemsRepeater x:Name="HotPlaylistsRow2">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Orientation="Horizontal" Spacing="10" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="models:PlaylistSummary">
+                                        <Button Click="PlaylistCard_Click" Tag="{x:Bind}"
+                                                Width="200" Height="250" Padding="0"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="8"
+                                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="200" />
+                                                    <RowDefinition Height="50" />
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0" CornerRadius="8" Background="{ThemeResource DefaultListBackgroundBrush}">
+                                                    <Image Source="{x:Bind CoverThumb}" Stretch="UniformToFill" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="3"
+                                                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                                CornerRadius="4" Padding="5" Margin="5"
+                                                                Background="{ThemeResource CardBadgeAcrylicBrush}">
+                                                        <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconPlay}" FontSize="14" />
+                                                        <TextBlock Text="{x:Bind PlayCountText}" FontSize="12" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" Text="{x:Bind Name}"
+                                                           FontSize="14" FontWeight="Bold" CharacterSpacing="-20"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Margin="4,0" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+                        </StackPanel>
+                    </ScrollViewer>
+                </StackPanel>
+
+                <!-- New Music: Exact 5-Row Horizontal 400px-wide Track Grid inside DefaultListBackgroundBrush Card -->
+                <StackPanel>
+                    <TextBlock Text="最新音乐" Style="{StaticResource LyricEaseSectionTitleStyle}" Margin="10" />
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="6,6,6,10">
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                                      HorizontalScrollMode="Enabled"
+                                      VerticalScrollBarVisibility="Disabled"
+                                      VerticalScrollMode="Disabled">
+                            <ItemsRepeater x:Name="NewSongsColumnsRepeater">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Orientation="Horizontal" Spacing="8" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="models:TrackColumnGroup">
+                                        <ItemsRepeater ItemsSource="{x:Bind Tracks}" Width="400">
+                                            <ItemsRepeater.Layout>
+                                                <StackLayout Orientation="Vertical" Spacing="0" />
+                                            </ItemsRepeater.Layout>
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="models:TrackItem">
+                                                    <Button Click="NewSongItem_Click"
+                                                            Tag="{x:Bind Id}"
+                                                            Height="60"
+                                                            HorizontalAlignment="Stretch"
+                                                            HorizontalContentAlignment="Stretch"
+                                                            Background="Transparent"
+                                                            BorderThickness="0"
+                                                            Padding="8,0"
+                                                            CornerRadius="4">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="50" />
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Grid.Column="0" CornerRadius="4" Width="50" Height="50"
+                                                                    VerticalAlignment="Center"
+                                                                    Background="{ThemeResource DefaultListBackgroundBrush}">
+                                                                <Image Source="{x:Bind CoverThumb}" Stretch="UniformToFill" />
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                                <TextBlock Text="{x:Bind Name}" FontSize="14" CharacterSpacing="-20" TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock Text="{x:Bind Subtitle}" FontSize="12" CharacterSpacing="-20" Foreground="{ThemeResource SubtleTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                            </StackPanel>
+                                                            <TextBlock Grid.Column="2" Text="{x:Bind DurationText}" FontSize="12" CharacterSpacing="-20"
+                                                                       Foreground="{ThemeResource SubtleTextBrush}" VerticalAlignment="Center" Margin="4,0" />
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
+
+                <!-- Bottom spacer for frosted PlaybackControlBar -->
+                <Border Height="104" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

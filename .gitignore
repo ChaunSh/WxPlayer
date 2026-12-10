@@ -1,0 +1,23 @@
+# Build outputs
+bin/
+obj/
+NewPlayer_Build*/
+NewPlayer_Latest*/
+NewPlayer_v2*/
+NewPlayer_LE*/
+Release*/
+*.xbf
+*.pri
+*.pdb
+*.exe
+*.dll
+
+# IDE & user files
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+
+# Local reverse-engineering / archive workspace
+Archive_Revived/

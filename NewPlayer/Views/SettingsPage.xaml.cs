@@ -1,0 +1,569 @@
+using System.Diagnostics;
+using System.Globalization;
+using Microsoft.Graphics.Canvas.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
+using NewPlayer.Models;
+using NewPlayer.Services;
+using Windows.Storage.Pickers;
+using Windows.UI;
+using WinRT.Interop;
+
+namespace NewPlayer.Views;
+
+public sealed partial class SettingsPage : Page
+{
+    private const string FollowMainFontLabel = "（跟随主要字体）";
+    private bool _loading;
+
+    public SettingsPage()
+    {
+        InitializeComponent();
+        Loaded += SettingsPage_Loaded;
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e.Parameter as string == "desktop-lyric" && SettingsTabs is not null && TabLyricCommon is not null)
+        {
+            SettingsTabs.SelectedItem = TabLyricCommon;
+            UpdateTabVisibility();
+        }
+    }
+
+    private void SettingsTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (IsLoaded && PanelGeneral is not null) UpdateTabVisibility();
+    }
+
+    private void UpdateTabVisibility()
+    {
+        if (PanelGeneral is null || PanelDownload is null || PanelLyricCommon is null || PanelLyricStyle is null || PanelNetwork is null)
+            return;
+        PanelGeneral.Visibility = SettingsTabs.SelectedItem == TabGeneral ? Visibility.Visible : Visibility.Collapsed;
+        PanelDownload.Visibility = SettingsTabs.SelectedItem == TabDownload ? Visibility.Visible : Visibility.Collapsed;
+        PanelLyricCommon.Visibility = SettingsTabs.SelectedItem == TabLyricCommon ? Visibility.Visible : Visibility.Collapsed;
+        PanelLyricStyle.Visibility = SettingsTabs.SelectedItem == TabLyricStyle ? Visibility.Visible : Visibility.Collapsed;
+        PanelNetwork.Visibility = SettingsTabs.SelectedItem == TabNetwork ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
+    {
+        _loading = true;
+        try
+        {
+            var s = AppServices.Settings.Settings;
+            var dl = s.DesktopLyric;
+
+            // General & Audio
+            SelectComboByTag(ThemeCombo, s.Theme);
+            SelectComboByTag(QualityCombo, s.PreferredQuality);
+            SelectComboByTag(LyricScaleModeCombo, s.PlayerLyricScaleMode);
+            LyricScaleSlider.Value = Math.Clamp(s.PlayerLyricScalePercent, 60, 180);
+            LyricScalePercentText.Text = $"{(int)LyricScaleSlider.Value}%";
+            LyricScaleSliderRow.Visibility = s.PlayerLyricScaleMode == "Custom" ? Visibility.Visible : Visibility.Collapsed;
+            SwFluidBg.IsOn = s.EnableFluidBackground;
+            SwMinToTray.IsOn = s.MinimizeToTrayOnClose;
+            SwGlobalHotkeys.IsOn = s.EnableGlobalHotkeys;
+
+            var devices = await AudioPlaybackService.GetOutputDevicesAsync();
+            AudioDeviceCombo.ItemsSource = devices;
+            AudioDeviceCombo.SelectedItem = devices.FirstOrDefault(d => d.Id == s.AudioDeviceId) ?? devices.FirstOrDefault();
+            RefreshCacheSizeText();
+
+            // Download settings
+            SelectComboByTag(DownloadQualityCombo, s.DownloadQuality);
+            TxtDownloadFolder.Text = AppServices.Download.GetResolvedDownloadFolder();
+            TxtDownloadNamingPattern.Text = string.IsNullOrWhiteSpace(s.DownloadFileNamePattern)
+                ? "{artist} - {title}"
+                : s.DownloadFileNamePattern;
+            SyncNamingPresetCombo(TxtDownloadNamingPattern.Text);
+            SwDownloadLyrics.IsOn = s.DownloadLyricsWithSong;
+            RefreshDownloadPreview();
+
+            // HotLyric Common
+            DlEnabled.IsOn = dl.Enabled;
+            DlLocked.IsOn = dl.IsLocked;
+            DlKeepLocked.IsChecked = dl.KeepLocked;
+            SelectComboByTag(DlSecondRowCombo, dl.SecondRowType);
+            SelectComboByTag(DlAlignCombo, dl.Alignment);
+            DlKaraoke.IsOn = dl.KaraokeEnabled;
+            DlHideOnPaused.IsOn = dl.HideOnPaused;
+            DlAlwaysShowBg.IsOn = dl.AlwaysShowBackground;
+            DlHideFullscreen.IsOn = dl.HideOnFullscreen;
+            DlAutoResetPos.IsChecked = dl.AutoResetWindowPos;
+            RefreshOffsetText();
+
+            // HotLyric Style & Performance
+            DlOpacityMask.IsChecked = dl.TextOpacityMask;
+            SelectComboByTag(DlLowPowerCombo, dl.LowPowerMode);
+            SelectComboByTag(DlScrollAnimCombo, dl.ScrollAnimationMode);
+            SelectComboByTag(DlStrokeTypeCombo, dl.TextStrokeType);
+            DlShadow.IsOn = dl.TextShadowEnabled;
+            SelectComboByTag(DlOpacityCombo, dl.LyricOpacity.ToString("0.0", CultureInfo.InvariantCulture));
+            DlBold.IsChecked = dl.IsBold;
+            DlItalic.IsChecked = dl.IsItalic;
+
+            await PopulateSystemFontsAsync(dl);
+
+            bool isCustom = dl.ThemePreset == "自定义";
+            SelectComboByTag(ThemeModeCombo, isCustom ? "Custom" : "Preset");
+            ThemePresetsPanel.Visibility = isCustom ? Visibility.Collapsed : Visibility.Visible;
+            CustomThemePanel.Visibility = isCustom ? Visibility.Visible : Visibility.Collapsed;
+            BuildThemePresetCards();
+            SyncCustomColorBoxes();
+
+            // Network
+            TxtXRealIp.Text = s.XRealIP ?? string.Empty;
+            TxtProxyUrl.Text = s.ProxyUrl ?? string.Empty;
+            ChkDegradeHttp.IsChecked = s.DegradeHttp;
+            ChkAutoAnon.IsChecked = s.AutoRegisterAnonymous;
+            ChkBypassCheckToken.IsChecked = s.BypassCheckTokenApi;
+            TxtAdditionalParams.Text = s.AdditionalParametersJson;
+
+            UpdateTabVisibility();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task PopulateSystemFontsAsync(DesktopLyricSettings dl)
+    {
+        List<string> fonts;
+        try
+        {
+            fonts = await Task.Run(() =>
+            {
+                try
+                {
+                    return CanvasTextFormat.GetSystemFontFamilies()
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase)
+                        .ToList();
+                }
+                catch
+                {
+                    return new List<string> { "Microsoft YaHei UI", "Segoe UI", "SimHei", "SimSun", "KaiTi" };
+                }
+            });
+        }
+        catch
+        {
+            fonts = ["Microsoft YaHei UI", "Segoe UI"];
+        }
+        if (fonts.Count == 0) fonts.Add("Microsoft YaHei UI");
+
+        var fontsWithEmpty = new List<string>(fonts.Count + 1) { FollowMainFontLabel };
+        fontsWithEmpty.AddRange(fonts);
+
+        DlFontMainCombo.ItemsSource = fonts;
+        DlFontMainCombo.SelectedItem = fonts.FirstOrDefault(f => string.Equals(f, dl.FontFamily, StringComparison.OrdinalIgnoreCase))
+                                       ?? fonts.FirstOrDefault(f => f.Contains("Microsoft YaHei", StringComparison.OrdinalIgnoreCase))
+                                       ?? fonts[0];
+
+        DlFontWesternCombo.ItemsSource = fontsWithEmpty;
+        DlFontWesternCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.WesternFontFamily)
+            ? FollowMainFontLabel
+            : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.WesternFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
+
+        DlFontJapaneseCombo.ItemsSource = fontsWithEmpty;
+        DlFontJapaneseCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.JapaneseFontFamily)
+            ? FollowMainFontLabel
+            : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.JapaneseFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
+
+        DlFontKoreanCombo.ItemsSource = fontsWithEmpty;
+        DlFontKoreanCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.KoreanFontFamily)
+            ? FollowMainFontLabel
+            : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.KoreanFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
+    }
+
+    private void ThemeModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || !IsLoaded || ThemePresetsPanel is null || CustomThemePanel is null) return;
+        bool isCustom = (ThemeModeCombo.SelectedItem as ComboBoxItem)?.Tag as string == "Custom";
+        ThemePresetsPanel.Visibility = isCustom ? Visibility.Collapsed : Visibility.Visible;
+        CustomThemePanel.Visibility = isCustom ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BuildThemePresetCards()
+    {
+        ThemePresetsPanel.Children.Clear();
+        var currentPreset = AppServices.Settings.Settings.DesktopLyric.ThemePreset;
+
+        foreach (var preset in DesktopLyricSettings.OfficialPresets)
+        {
+            bool isSelected = string.Equals(preset.Name, currentPreset, StringComparison.Ordinal);
+
+            var previewText = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 0,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            previewText.Children.Add(new TextBlock
+            {
+                Text = "热词",
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                Foreground = new SolidColorBrush(ParseColor(preset.KaraokeColor))
+            });
+            previewText.Children.Add(new TextBlock
+            {
+                Text = "歌词",
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                Foreground = new SolidColorBrush(ParseColor(preset.LyricColor))
+            });
+
+            var contentStack = new StackPanel
+            {
+                Spacing = 2,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            contentStack.Children.Add(previewText);
+            contentStack.Children.Add(new TextBlock
+            {
+                Text = preset.Name,
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromArgb(200, 235, 235, 235)),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+
+            var btn = new Button
+            {
+                Width = 178,
+                Height = 54,
+                Margin = new Thickness(0, 0, 10, 10),
+                Padding = new Thickness(6),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(ParseColor(preset.BackgroundColor)),
+                BorderThickness = new Thickness(isSelected ? 2.5 : 1),
+                BorderBrush = isSelected
+                    ? new SolidColorBrush(Color.FromArgb(255, 30, 158, 137))
+                    : new SolidColorBrush(ParseColor(preset.BorderColor)),
+                Content = contentStack,
+                Tag = preset.Name
+            };
+            btn.Click += ThemePresetCard_Click;
+            ThemePresetsPanel.Children.Add(btn);
+        }
+    }
+
+    private void ThemePresetCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string presetName })
+        {
+            AppServices.Settings.Settings.DesktopLyric.ApplyPreset(presetName);
+            SyncCustomColorBoxes();
+            BuildThemePresetCards();
+            AppServices.Settings.NotifyDesktopLyricChanged();
+        }
+    }
+
+    private void SyncCustomColorBoxes()
+    {
+        var dl = AppServices.Settings.Settings.DesktopLyric;
+        DlColorLyric.Text = dl.LyricColor;
+        DlColorLyricStroke.Text = dl.LyricStrokeColor;
+        DlColorKaraoke.Text = dl.KaraokeColor;
+        DlColorKaraokeStroke.Text = dl.KaraokeStrokeColor;
+        DlColorBg.Text = dl.BackgroundColor;
+        DlColorBorder.Text = dl.BorderColor;
+    }
+
+    private void RefreshCacheSizeText()
+    {
+        double mb = AppServices.Cache.GetTotalCacheBytes() / (1024.0 * 1024.0);
+        CacheSizeText.Text = $"已缓存 {mb:F2} MB（上限 {AppServices.Settings.Settings.DiskCacheLimitMb} MB）";
+    }
+
+    private void RefreshOffsetText()
+    {
+        int ms = AppServices.Settings.Settings.DesktopLyric.LyricOffsetMs;
+        DlOffsetDesc.Text = $"当前偏移：{(ms >= 0 ? "+" : "")}{ms} ms（正值提前，负值延后）";
+    }
+
+    private static void SelectComboByTag(ComboBox box, string tag)
+    {
+        foreach (var item in box.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                box.SelectedItem = cbi;
+                return;
+            }
+        }
+        if (box.Items.Count > 0) box.SelectedIndex = 0;
+    }
+
+    private void GeneralSetting_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        var s = AppServices.Settings.Settings;
+        s.Theme = (ThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Default";
+        s.PreferredQuality = (QualityCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "exhigh";
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void LyricScaleModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || !IsLoaded || LyricScaleSliderRow is null) return;
+        var mode = (LyricScaleModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Auto";
+        AppServices.Settings.Settings.PlayerLyricScaleMode = mode;
+        LyricScaleSliderRow.Visibility = mode == "Custom" ? Visibility.Visible : Visibility.Collapsed;
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void LyricScaleSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        int pct = (int)Math.Round(e.NewValue);
+        if (LyricScalePercentText is not null)
+            LyricScalePercentText.Text = $"{pct}%";
+        if (_loading || !IsLoaded) return;
+        AppServices.Settings.Settings.PlayerLyricScalePercent = Math.Clamp(pct, 60, 180);
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void GeneralToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        var s = AppServices.Settings.Settings;
+        s.EnableFluidBackground = SwFluidBg.IsOn;
+        s.MinimizeToTrayOnClose = SwMinToTray.IsOn;
+        s.EnableGlobalHotkeys = SwGlobalHotkeys.IsOn;
+        AppServices.Settings.SaveSettings();
+    }
+
+    private async void AudioDeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        if (AudioDeviceCombo.SelectedItem is AudioDeviceOption dev)
+        {
+            AppServices.Settings.Settings.AudioDeviceId = dev.Id;
+            AppServices.Settings.SaveSettings();
+            await AppServices.Playback.ApplyAudioDeviceAsync(dev.Id);
+            App.MainWindowInstance?.ShowToast($"音频输出已切换至：{dev.Name}");
+        }
+    }
+
+    private void ClearCacheBtn_Click(object sender, RoutedEventArgs e)
+    {
+        AppServices.Cache.ClearAll();
+        RefreshCacheSizeText();
+        App.MainWindowInstance?.ShowToast("磁盘缓存已清空。", InfoBarSeverity.Success);
+    }
+
+    private void SyncNamingPresetCombo(string pattern)
+    {
+        foreach (var item in DownloadNamingPresetCombo.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag as string, pattern, StringComparison.Ordinal))
+            {
+                DownloadNamingPresetCombo.SelectedItem = cbi;
+                return;
+            }
+        }
+        SelectComboByTag(DownloadNamingPresetCombo, "custom");
+    }
+
+    private void RefreshDownloadPreview()
+    {
+        if (TxtDownloadNamingPreview is null) return;
+        var quality = (DownloadQualityCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? AppServices.Settings.Settings.DownloadQuality;
+        var pattern = TxtDownloadNamingPattern?.Text ?? AppServices.Settings.Settings.DownloadFileNamePattern;
+        TxtDownloadNamingPreview.Text = $"示例文件名：{DownloadService.PreviewFileName(pattern, quality)}";
+    }
+
+    private void DownloadSetting_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        AppServices.Settings.Settings.DownloadQuality = (DownloadQualityCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "lossless";
+        AppServices.Settings.SaveSettings();
+        RefreshDownloadPreview();
+    }
+
+    private void DownloadNamingPresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        var tag = (DownloadNamingPresetCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (!string.IsNullOrEmpty(tag) && tag != "custom")
+        {
+            _loading = true;
+            TxtDownloadNamingPattern.Text = tag;
+            _loading = false;
+            AppServices.Settings.Settings.DownloadFileNamePattern = tag;
+            AppServices.Settings.SaveSettings();
+            RefreshDownloadPreview();
+        }
+    }
+
+    private void TxtDownloadNamingPattern_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        RefreshDownloadPreview();
+    }
+
+    private void SaveDownloadNamingBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var pat = TxtDownloadNamingPattern.Text?.Trim();
+        if (string.IsNullOrWhiteSpace(pat)) pat = "{artist} - {title}";
+        AppServices.Settings.Settings.DownloadFileNamePattern = pat;
+        AppServices.Settings.SaveSettings();
+        SyncNamingPresetCombo(pat);
+        RefreshDownloadPreview();
+        App.MainWindowInstance?.ShowToast($"歌曲命名模板已保存：{pat}", InfoBarSeverity.Success);
+    }
+
+    private void DownloadToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        AppServices.Settings.Settings.DownloadLyricsWithSong = SwDownloadLyrics.IsOn;
+        AppServices.Settings.SaveSettings();
+    }
+
+    private async void BrowseDownloadFolderBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindowInstance is null) return;
+        var picker = new FolderPicker();
+        picker.FileTypeFilter.Add("*");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(App.MainWindowInstance));
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder is not null)
+        {
+            AppServices.Settings.Settings.DownloadFolder = folder.Path;
+            AppServices.Settings.SaveSettings();
+            TxtDownloadFolder.Text = folder.Path;
+            App.MainWindowInstance.ShowToast($"下载目录已更新为：{folder.Path}", InfoBarSeverity.Success);
+        }
+    }
+
+    private void OpenDownloadFolderBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = AppServices.Download.GetResolvedDownloadFolder();
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true }); }
+        catch { }
+    }
+
+    private void OffsetMinusBtn_Click(object sender, RoutedEventArgs e)
+    {
+        AppServices.Settings.Settings.DesktopLyric.LyricOffsetMs = Math.Clamp(AppServices.Settings.Settings.DesktopLyric.LyricOffsetMs - 500, -10000, 10000);
+        RefreshOffsetText();
+        AppServices.Settings.NotifyDesktopLyricChanged();
+    }
+
+    private void OffsetResetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        AppServices.Settings.Settings.DesktopLyric.LyricOffsetMs = 0;
+        RefreshOffsetText();
+        AppServices.Settings.NotifyDesktopLyricChanged();
+    }
+
+    private void OffsetPlusBtn_Click(object sender, RoutedEventArgs e)
+    {
+        AppServices.Settings.Settings.DesktopLyric.LyricOffsetMs = Math.Clamp(AppServices.Settings.Settings.DesktopLyric.LyricOffsetMs + 500, -10000, 10000);
+        RefreshOffsetText();
+        AppServices.Settings.NotifyDesktopLyricChanged();
+    }
+
+    private void DesktopLyric_Changed(object sender, object e) => SaveDesktopLyricFields();
+
+    private void SaveDesktopLyricFields()
+    {
+        if (_loading || !IsLoaded) return;
+        var dl = AppServices.Settings.Settings.DesktopLyric;
+        dl.Enabled = DlEnabled.IsOn;
+        dl.IsLocked = DlLocked.IsOn;
+        dl.KeepLocked = DlKeepLocked.IsChecked == true;
+        dl.AutoResetWindowPos = DlAutoResetPos.IsChecked == true;
+        dl.SecondRowType = (DlSecondRowCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "TranslationOrNext";
+        dl.Alignment = (DlAlignCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Center";
+        dl.KaraokeEnabled = DlKaraoke.IsOn;
+        dl.HideOnPaused = DlHideOnPaused.IsOn;
+        dl.AlwaysShowBackground = DlAlwaysShowBg.IsOn;
+        dl.HideOnFullscreen = DlHideFullscreen.IsOn;
+
+        dl.FontFamily = DlFontMainCombo.SelectedItem as string ?? "Microsoft YaHei UI";
+        dl.WesternFontFamily = NormalizeOptionalFont(DlFontWesternCombo.SelectedItem as string);
+        dl.JapaneseFontFamily = NormalizeOptionalFont(DlFontJapaneseCombo.SelectedItem as string);
+        dl.KoreanFontFamily = NormalizeOptionalFont(DlFontKoreanCombo.SelectedItem as string);
+        dl.IsBold = DlBold.IsChecked == true;
+        dl.IsItalic = DlItalic.IsChecked == true;
+
+        dl.TextStrokeType = (DlStrokeTypeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Auto";
+        dl.TextShadowEnabled = DlShadow.IsOn;
+        dl.TextOpacityMask = DlOpacityMask.IsChecked == true;
+        if (double.TryParse((DlOpacityCombo.SelectedItem as ComboBoxItem)?.Tag as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var op))
+            dl.LyricOpacity = Math.Clamp(op, 0.2, 1.0);
+        dl.ScrollAnimationMode = (DlScrollAnimCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Fast";
+        dl.LowPowerMode = (DlLowPowerCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Auto";
+
+        AppServices.Settings.NotifyDesktopLyricChanged();
+    }
+
+    private static string NormalizeOptionalFont(string? font) =>
+        string.IsNullOrWhiteSpace(font) || font == FollowMainFontLabel ? string.Empty : font.Trim();
+
+    private void ApplyCustomColorsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dl = AppServices.Settings.Settings.DesktopLyric;
+        dl.ThemePreset = "自定义";
+        dl.LyricColor = DlColorLyric.Text.Trim();
+        dl.LyricStrokeColor = DlColorLyricStroke.Text.Trim();
+        dl.KaraokeColor = DlColorKaraoke.Text.Trim();
+        dl.KaraokeStrokeColor = DlColorKaraokeStroke.Text.Trim();
+        dl.BackgroundColor = DlColorBg.Text.Trim();
+        dl.BorderColor = DlColorBorder.Text.Trim();
+        BuildThemePresetCards();
+        AppServices.Settings.NotifyDesktopLyricChanged();
+        App.MainWindowInstance?.ShowToast("已应用自定义 6 色桌面歌词配色。", InfoBarSeverity.Success);
+    }
+
+    private void ResetLyricPosBtn_Click(object sender, RoutedEventArgs e)
+    {
+        App.MainWindowInstance?.ResetDesktopLyricPosition();
+        App.MainWindowInstance?.ShowToast("桌面歌词窗口位置已重置到屏幕底部居中。");
+    }
+
+    private void SaveNetworkBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var s = AppServices.Settings.Settings;
+        s.XRealIP = string.IsNullOrWhiteSpace(TxtXRealIp.Text) ? null : TxtXRealIp.Text.Trim();
+        s.ProxyUrl = string.IsNullOrWhiteSpace(TxtProxyUrl.Text) ? null : TxtProxyUrl.Text.Trim();
+        s.DegradeHttp = ChkDegradeHttp.IsChecked == true;
+        s.AutoRegisterAnonymous = ChkAutoAnon.IsChecked == true;
+        s.BypassCheckTokenApi = ChkBypassCheckToken.IsChecked == true;
+        s.AdditionalParametersJson = string.IsNullOrWhiteSpace(TxtAdditionalParams.Text) ? "{}" : TxtAdditionalParams.Text.Trim();
+        AppServices.Settings.SaveSettings();
+        App.MainWindowInstance?.ShowToast("网络与风控参数已保存并实时生效。", InfoBarSeverity.Success);
+    }
+
+    private async void AnnounceDeviceBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, msg) = await AppServices.Netease.AnnounceDeviceAsync();
+        App.MainWindowInstance?.ShowToast(msg, ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+    }
+
+    private static Color ParseColor(string hex)
+    {
+        try
+        {
+            hex = hex.Trim().TrimStart('#');
+            if (hex.Length == 6) hex = "FF" + hex;
+            if (hex.Length == 8)
+            {
+                return Color.FromArgb(
+                    byte.Parse(hex[..2], NumberStyles.HexNumber),
+                    byte.Parse(hex[2..4], NumberStyles.HexNumber),
+                    byte.Parse(hex[4..6], NumberStyles.HexNumber),
+                    byte.Parse(hex[6..8], NumberStyles.HexNumber));
+            }
+        }
+        catch { }
+        return Color.FromArgb(255, 44, 44, 44);
+    }
+}

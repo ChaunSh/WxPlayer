@@ -1,0 +1,60 @@
+<Page x:Class="NewPlayer.Views.PersonalFmPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Background="Transparent">
+    <Grid Padding="32,24,32,110" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <Border Width="540" Style="{StaticResource FluentCardStyle}" CornerRadius="8" Padding="28">
+            <StackPanel Spacing="20" HorizontalAlignment="Center">
+                <Grid>
+                    <TextBlock Text="私人FM" Style="{StaticResource LyricEasePageTitleStyle}" />
+                    <ComboBox x:Name="FmModeCombo" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="FmModeCombo_SelectionChanged">
+                        <ComboBoxItem Content="默认推荐" Tag="DEFAULT" />
+                        <ComboBoxItem Content="熟悉旋律" Tag="FAMILIAR" />
+                        <ComboBoxItem Content="探索发现" Tag="EXPLORE" />
+                    </ComboBox>
+                </Grid>
+
+                <Border CornerRadius="8" Width="260" Height="260" HorizontalAlignment="Center"
+                        Background="{ThemeResource DefaultListBackgroundBrush}"
+                        BorderBrush="{ThemeResource DefaultListBorderBrush}" BorderThickness="1">
+                    <Image x:Name="FmCover" Source="ms-appx:///Assets/Placeholders/AlbumCoverPlaceholder.png" Stretch="UniformToFill" />
+                </Border>
+
+                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                    <TextBlock x:Name="FmTitle" Text="点击下方开启私人FM" FontSize="20" FontWeight="Bold" CharacterSpacing="-20" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="FmArtist" Text="持续为你推荐契合品味的音乐" Foreground="{ThemeResource SubtleTextBrush}" FontSize="14" CharacterSpacing="-20" HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10">
+                    <Button Click="TrashBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="不喜欢，移入垃圾桶">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconDelete}" FontSize="15" />
+                            <TextBlock Text="不喜欢" FontSize="14" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="FmStartBtn" Style="{StaticResource TealPillButtonStyle}" Click="StartBtn_Click" Padding="20,0">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconPlayFilled}" FontSize="15" />
+                            <TextBlock Text="开启 / 播放" FontSize="14" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Click="LikeBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="红心收藏">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconHeart}" FontSize="15" Foreground="#FFEC4141" />
+                            <TextBlock Text="红心" FontSize="14" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Click="NextBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="下一首">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconNext}" FontSize="15" />
+                            <TextBlock Text="下一首" FontSize="14" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Page>
