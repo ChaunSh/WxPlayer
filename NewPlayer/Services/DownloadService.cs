@@ -404,6 +404,9 @@ public sealed class DownloadService
             }
 
             // Write embedded audio metadata tags + album cover artwork
+            bool tagWritten = false;
+            bool coverEmbedded = false;
+            string? tagError = null;
             if (_settings.Settings.EmbedMetadataAndCover)
             {
                 RunOnUi(() =>
@@ -414,19 +417,24 @@ public sealed class DownloadService
                 });
 
                 byte[]? coverBytes = await FetchCoverBytesAsync(track.CoverUrl, ct);
+                coverEmbedded = AudioTagWriter.IsSupportedCoverImage(coverBytes);
                 var tagMeta = new AudioTagMetadata(
                     Title: track.Name,
                     Artist: track.Artists,
                     Album: track.AlbumName,
                     TrackNumber: track.DisplayIndex,
                     Lyrics: lrcText,
-                    CoverBytes: coverBytes);
+                    CoverBytes: coverEmbedded ? coverBytes : null);
 
                 try
                 {
-                    await AudioTagWriter.WriteTagsAsync(tempPath, tagMeta, ct);
+                    (tagWritten, tagError) = await AudioTagWriter.WriteTagsAsync(tempPath, tagMeta, ext, ct);
                 }
-                catch { /* Keep audio file intact even if exotic container rejects tagging */ }
+                catch (Exception ex)
+                {
+                    tagWritten = false;
+                    tagError = ex.Message;
+                }
             }
 
             // If overwriting/upgrading and existing file had a different extension, remove old file
@@ -451,6 +459,12 @@ public sealed class DownloadService
                 catch { }
             }
 
+            var completedDetail = !_settings.Settings.EmbedMetadataAndCover
+                ? "下载完成"
+                : tagWritten
+                    ? (coverEmbedded ? "下载完成（已写入标签与封面）" : "下载完成（已写入标签，无可用封面）")
+                    : $"下载完成（标签跳过：{(string.IsNullOrWhiteSpace(tagError) ? "不支持格式" : tagError)}）";
+
             var okMsg = $"已下载《{targetFileName}》（{item.QualityLabel}）";
             RunOnUi(() =>
             {
@@ -459,9 +473,7 @@ public sealed class DownloadService
                 if (item.TotalBytes <= 0) item.TotalBytes = received;
                 item.ProgressPercent = 100;
                 item.Status = DownloadTaskStatus.Completed;
-                item.StatusDetail = _settings.Settings.EmbedMetadataAndCover
-                    ? "下载完成（已写入标签与封面）"
-                    : "下载完成";
+                item.StatusDetail = completedDetail;
             });
             DownloadProgressChanged?.Invoke(okMsg, true);
             return (true, okMsg);
@@ -504,26 +516,35 @@ public sealed class DownloadService
     private async Task<byte[]?> FetchCoverBytesAsync(string? coverUrl, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(coverUrl)) return null;
+
         try
         {
             var cachedPath = await _cache.GetOrFetchCoverPathAsync(coverUrl, 800, ct);
             if (!string.IsNullOrWhiteSpace(cachedPath) && File.Exists(cachedPath))
             {
                 var bytes = await File.ReadAllBytesAsync(cachedPath, ct);
-                if (bytes.Length > 16) return bytes;
+                if (AudioTagWriter.IsSupportedCoverImage(bytes)) return bytes;
             }
         }
         catch { }
 
-        try
+        foreach (var candidateUrl in new[] { ImageUrlHelper.Resize(coverUrl, 800), coverUrl })
         {
-            var sizedUrl = ImageUrlHelper.Resize(coverUrl, 800);
-            return await _http.GetByteArrayAsync(sizedUrl, ct);
+            if (string.IsNullOrWhiteSpace(candidateUrl) || !candidateUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+                using var resp = await _http.SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode) continue;
+                var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                if (AudioTagWriter.IsSupportedCoverImage(bytes)) return bytes;
+            }
+            catch { }
         }
-        catch
-        {
-            return null;
-        }
+
+        return null;
     }
 
     private static string? FindExistingAudioFile(string dir, string baseName, string? preferredExt = null)

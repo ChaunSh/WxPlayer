@@ -18,20 +18,82 @@ public sealed record AudioTagMetadata(
 /// </summary>
 public static class AudioTagWriter
 {
-    public static async Task WriteTagsAsync(string filePath, AudioTagMetadata meta, CancellationToken ct = default)
+    public static async Task<(bool Written, string? Detail)> WriteTagsAsync(
+        string filePath,
+        AudioTagMetadata meta,
+        string? formatHint = null,
+        CancellationToken ct = default)
     {
-        if (!File.Exists(filePath)) return;
-        var ext = Path.GetExtension(filePath).ToLowerInvariant();
-        if (ext == ".flac")
-            await WriteFlacTagsAsync(filePath, meta, ct);
-        else if (ext == ".mp3")
-            await WriteMp3Id3v23TagsAsync(filePath, meta, ct);
+        if (!File.Exists(filePath))
+            return (false, "目标文件不存在");
+
+        var format = await DetectFormatAsync(filePath, formatHint, ct);
+        if (format == "flac")
+            return await WriteFlacTagsAsync(filePath, meta, ct);
+        if (format == "mp3")
+            return await WriteMp3Id3v23TagsAsync(filePath, meta, ct);
+
+        return (false, $"暂不支持 {format ?? "未知"} 格式标签写入");
+    }
+
+    /// <summary>
+    /// Detects container format by sniffing actual file magic bytes first,
+    /// falling back to formatHint and file extension. Works reliably on
+    /// temporary files (e.g. *.downloading) as well as FLAC files with
+    /// prepended ID3v2 headers.
+    /// </summary>
+    private static async Task<string?> DetectFormatAsync(string filePath, string? formatHint, CancellationToken ct)
+    {
+        try
+        {
+            await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+            var head = new byte[10];
+            int n = await ReadExactAsync(fs, head, ct);
+            if (n >= 4 && head[0] == 'f' && head[1] == 'L' && head[2] == 'a' && head[3] == 'C')
+                return "flac";
+
+            if (n >= 10 && head[0] == 'I' && head[1] == 'D' && head[2] == '3')
+            {
+                long afterId3 = ComputeId3EndOffset(head);
+                if (afterId3 > 0 && afterId3 + 4 <= fs.Length)
+                {
+                    fs.Seek(afterId3, SeekOrigin.Begin);
+                    var next4 = new byte[4];
+                    if (await ReadExactAsync(fs, next4, ct) == 4 &&
+                        next4[0] == 'f' && next4[1] == 'L' && next4[2] == 'a' && next4[3] == 'C')
+                    {
+                        return "flac";
+                    }
+                }
+                return "mp3";
+            }
+
+            if (n >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0)
+                return "mp3";
+        }
+        catch { }
+
+        var hint = formatHint?.Trim().TrimStart('.').ToLowerInvariant();
+        if (hint is "flac" or "mp3") return hint;
+
+        var ext = Path.GetExtension(filePath).TrimStart('.').ToLowerInvariant();
+        return string.IsNullOrWhiteSpace(ext) ? hint : ext;
+    }
+
+    private static long ComputeId3EndOffset(byte[] header10)
+    {
+        int tagSize = ((header10[6] & 0x7F) << 21)
+                    | ((header10[7] & 0x7F) << 14)
+                    | ((header10[8] & 0x7F) << 7)
+                    | (header10[9] & 0x7F);
+        bool hasFooter = (header10[5] & 0x10) != 0;
+        return 10L + tagSize + (hasFooter ? 10L : 0L);
     }
 
     // =========================================================================
     // FLAC: STREAMINFO + preserved blocks + VORBIS_COMMENT (4) + PICTURE (6) + PADDING (1) + streamed audio frames
     // =========================================================================
-    private static async Task WriteFlacTagsAsync(string filePath, AudioTagMetadata meta, CancellationToken ct)
+    private static async Task<(bool Written, string? Detail)> WriteFlacTagsAsync(string filePath, AudioTagMetadata meta, CancellationToken ct)
     {
         var tempPath = filePath + ".tagging";
         try
@@ -39,11 +101,28 @@ public static class AudioTagWriter
             await using (var src = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
             {
                 var magic = new byte[4];
-                if (await ReadExactAsync(src, magic, ct) < 4 ||
-                    magic[0] != 'f' || magic[1] != 'L' || magic[2] != 'a' || magic[3] != 'C')
+                if (await ReadExactAsync(src, magic, ct) < 4)
+                    return (false, "FLAC 文件头不完整");
+
+                // Handle rare FLAC files that have a prepended ID3v2 header
+                if (magic[0] == 'I' && magic[1] == 'D' && magic[2] == '3')
                 {
-                    return; // Not a standard FLAC container
+                    var rest6 = new byte[6];
+                    if (await ReadExactAsync(src, rest6, ct) < 6)
+                        return (false, "无效的 ID3/FLAC 文件头");
+                    var id3Header = new byte[10];
+                    Buffer.BlockCopy(magic, 0, id3Header, 0, 4);
+                    Buffer.BlockCopy(rest6, 0, id3Header, 4, 6);
+                    long flacStart = ComputeId3EndOffset(id3Header);
+                    if (flacStart + 4 > src.Length)
+                        return (false, "未找到 FLAC 流起始标识");
+                    src.Seek(flacStart, SeekOrigin.Begin);
+                    if (await ReadExactAsync(src, magic, ct) < 4)
+                        return (false, "读取 FLAC 标识失败");
                 }
+
+                if (magic[0] != 'f' || magic[1] != 'L' || magic[2] != 'a' || magic[3] != 'C')
+                    return (false, "非标准 FLAC 容器");
 
                 var preservedBlocks = new List<(byte Type, byte[] Data)>();
                 bool isLast = false;
@@ -51,11 +130,13 @@ public static class AudioTagWriter
 
                 while (!isLast)
                 {
-                    if (await ReadExactAsync(src, header, ct) < 4) return;
+                    if (await ReadExactAsync(src, header, ct) < 4)
+                        return (false, "FLAC 元数据块头截断");
                     isLast = (header[0] & 0x80) != 0;
                     byte blockType = (byte)(header[0] & 0x7F);
                     int len = (header[1] << 16) | (header[2] << 8) | header[3];
-                    if (len < 0 || len > 32 * 1024 * 1024) return;
+                    if (len < 0 || len > 32 * 1024 * 1024)
+                        return (false, "FLAC 元数据块长度异常");
 
                     // Drop old PADDING (1), VORBIS_COMMENT (4), PICTURE (6) so we write fresh ones
                     if (blockType is 1 or 4 or 6)
@@ -65,10 +146,14 @@ public static class AudioTagWriter
                     else
                     {
                         var payload = new byte[len];
-                        if (len > 0 && await ReadExactAsync(src, payload, ct) < len) return;
+                        if (len > 0 && await ReadExactAsync(src, payload, ct) < len)
+                            return (false, "FLAC 元数据块读取截断");
                         preservedBlocks.Add((blockType, payload));
                     }
                 }
+
+                if (!preservedBlocks.Any(x => x.Type == 0))
+                    return (false, "FLAC 缺少 STREAMINFO 块");
 
                 var newBlocks = new List<(byte Type, byte[] Data)>();
                 // STREAMINFO (type 0) MUST come first per FLAC specification
@@ -108,6 +193,11 @@ public static class AudioTagWriter
             }
 
             File.Move(tempPath, filePath, overwrite: true);
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
         }
         finally
         {
@@ -157,14 +247,12 @@ public static class AudioTagWriter
     {
         var (mime, width, height) = DetectImageInfo(coverBytes);
         var mimeBytes = Encoding.ASCII.GetBytes(mime);
-        var descBytes = Encoding.UTF8.GetBytes("Cover");
 
         using var ms = new MemoryStream(coverBytes.Length + 64);
         WriteUInt32BE(ms, 3); // Picture type 3 = Cover (front)
         WriteUInt32BE(ms, (uint)mimeBytes.Length);
         ms.Write(mimeBytes);
-        WriteUInt32BE(ms, (uint)descBytes.Length);
-        ms.Write(descBytes);
+        WriteUInt32BE(ms, 0); // Empty description (most compatible across players)
         WriteUInt32BE(ms, (uint)width);
         WriteUInt32BE(ms, (uint)height);
         WriteUInt32BE(ms, 24); // Color depth
@@ -177,7 +265,7 @@ public static class AudioTagWriter
     // =========================================================================
     // MP3: Strip old ID3v2 header, prepend ID3v2.3 (UTF-16LE BOM) + APIC + USLT + streamed MP3 audio frames
     // =========================================================================
-    private static async Task WriteMp3Id3v23TagsAsync(string filePath, AudioTagMetadata meta, CancellationToken ct)
+    private static async Task<(bool Written, string? Detail)> WriteMp3Id3v23TagsAsync(string filePath, AudioTagMetadata meta, CancellationToken ct)
     {
         var tempPath = filePath + ".tagging";
         try
@@ -190,12 +278,7 @@ public static class AudioTagWriter
                 int read = await ReadExactAsync(src, header, ct);
                 if (read == 10 && header[0] == 'I' && header[1] == 'D' && header[2] == '3')
                 {
-                    int tagSize = ((header[6] & 0x7F) << 21)
-                                | ((header[7] & 0x7F) << 14)
-                                | ((header[8] & 0x7F) << 7)
-                                | (header[9] & 0x7F);
-                    bool hasFooter = (header[5] & 0x10) != 0;
-                    long audioStart = 10L + tagSize + (hasFooter ? 10L : 0L);
+                    long audioStart = ComputeId3EndOffset(header);
                     if (audioStart < src.Length)
                         src.Seek(audioStart, SeekOrigin.Begin);
                     else
@@ -212,6 +295,11 @@ public static class AudioTagWriter
             }
 
             File.Move(tempPath, filePath, overwrite: true);
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
         }
         finally
         {
@@ -324,6 +412,16 @@ public static class AudioTagWriter
             total += n;
         }
         return total;
+    }
+
+    public static bool IsSupportedCoverImage(byte[]? data)
+    {
+        if (data is null || data.Length < 16) return false;
+        // JPEG: FF D8
+        if (data[0] == 0xFF && data[1] == 0xD8) return true;
+        // PNG: 89 50 4E 47
+        if (data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47) return true;
+        return false;
     }
 
     private static (string Mime, int Width, int Height) DetectImageInfo(byte[] data)
