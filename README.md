@@ -1,26 +1,124 @@
-# NewPlayer · 轻量级 WinUI 3 + .NET 10 网易云音乐第三方客户端
+# NewPlayer
 
-基于 **WinUI 3 (Windows App SDK 1.7) + .NET 10 + Microsoft.Graphics.Win2D** 构建的轻量级网易云音乐桌面客户端：
-- **内核**：直接复用 [HyPlayer/HyPlayer](https://github.com/HyPlayer/HyPlayer) 的 `HyPlayer.NeteaseApi`（纯 `.NET 10` 实现，支持 EAPI/WeAPI/LinuxAPI、二维码登录 `type=3`、自动匿名凭证、设备声明与 `AdditionalParameters` 风控热配置）；
-- **UI 与动效**：借鉴 LyricEase 的暗色 Fluent/Mica 视觉骨架、底部磨砂播放条与沉浸式播放页，使用 Win2D 实现 60fps 逐字卡拉OK扫光、弹簧阻尼滚动与封面高斯模糊流体背景；
-- **内置桌面歌词**：对齐 [cnbluefire/HotLyric](https://github.com/cnbluefire/HotLyric) 的 WinUI 3 + Win2D 桌面歌词窗（独立透明置顶、卡拉OK逐字、描边阴影、5 套主题预设 + 自定义 ARGB 配色、鼠标穿透锁定、低功耗/自动帧率、全屏自动隐藏）；
-- **音频引擎**：Windows 原生 `MediaPlayer`（MediaFoundation 流式解码 MP3/FLAC/AAC + 系统 SMTC 媒体栏 + 音频输出设备实时切换）。
+> 轻量级、原生流畅的 **WinUI 3 + .NET 10** 第三方网易云音乐桌面客户端。
 
-> 历史归档：此前的 LyricEase UWP 复活版补丁与安装包源码已归档至 `Archive_Revived/`，并已发布至 [ChaunSh/LyricEase-Revived](https://github.com/ChaunSh/LyricEase-Revived)。
+`NewPlayer` 结合了 **HyPlayer** 的网易云音乐接口内核、**LyricEase** 的 Fluent Design 界面美学与动效体验，以及 **HotLyric（热词）** 同款桌面歌词引擎，面向 Windows 10 / 11 提供低内存占用、开箱即用的本地听歌、歌词欣赏、云盘管理与高音质下载体验。
 
-## 功能亮点
+---
 
-- **账号与风控**：二维码扫码登录、手机号登录、自动匿名游客态、设备注册与 `AdditionalParameters`（Cookies/Headers/EApiHeaders/DataTokens）可视化配置；
-- **浏览与播放**：为你推荐（日推/推荐歌单/排行榜）、私人漫游 FM（含垃圾桶/模式切换）、我的音乐库（创建/收藏歌单 + 心动模式）、搜索发现（单曲/歌单/专辑/歌手）、歌单/专辑/歌手详情、网易云盘、最近播放历史；
-- **桌面体验**：Unpackaged 非打包绿色运行、系统托盘驻留、全局快捷键（`Ctrl+Alt+P` 播放/暂停、`Ctrl+Alt+←/→` 切歌、`Ctrl+Alt+D` 桌面歌词、`Ctrl+Alt+L` 锁定/解锁桌面歌词）；
-- **轻量缓存**：配置/会话/队列/历史存为 `%LOCALAPPDATA%\NewPlayer\*.json`，封面与歌词带容量上限 LRU 磁盘缓存，音频临播取链流式播放。
+## 核心特性
 
-## 构建与运行
+### 界面与播放体验
+- **Fluent Design / Mica 视觉**：严格遵循 WinUI 3 设计规范与 LyricEase 布局风格，支持浅色 / 深色 / 跟随系统主题、实心 Fluent UI System 矢量图标、左侧可折叠导航栏与底部磨砂播放条。
+- **沉浸全屏播放页**：支持从底部平滑滑入 / 滑出转场、Win2D 高斯模糊专辑封面动态流体背景、60fps 逐字卡拉 OK 扫光与弹簧阻尼滚动歌词、翻译与罗马音切换，以及歌词大小自适应或按百分比（60% ~ 180%）缩放。
+- **全中文音质选择**：支持标准音质、较高音质、极高音质、无损音质、Hi-Res 无损、高清环绕声、沉浸环绕声、超清母带，高音质不可用时自动平滑回落。
+- **原生音频与系统集成**：基于 Windows MediaFoundation (`MediaPlayer`) 流式解码，支持 SMTC 系统媒体控制、音频输出设备实时热切换、系统托盘驻留与全局快捷键。
+- **低内存优化**：歌单/云盘/搜索列表全虚拟化渲染、封面按展示尺寸分级拉取缩略图、沉浸页收起时自动暂停 Win2D 流体背景与歌词重绘、切歌及时释放旧音频流资源。
 
-需要 `.NET 10 SDK` 与 Windows 10 19041+ / Windows 11（已安装 Windows App Runtime 1.7）：
+### 热词同款桌面歌词
+- 基于 `BlueFire.Toolkit.WinUI3` `TransparentBackdrop` 与真 HostBackdrop 亚克力悬浮，支持 8 方向自由拖动缩放与边界吸附重置。
+- 支持双行策略（优先翻译 / 仅下一句 / 仅翻译 / 单行）、逐字卡拉 OK 扫光、边缘淡出、文字描边与阴影、歌词时间偏移微调。
+- 内置 **8 套经典 6 色主题预设**与全自定义 `#AARRGGBB` 配色，支持主要字体及西文 / 日语假名 / 朝鲜谚文独立字体回退。
+- 支持鼠标穿透锁定、暂停自动隐藏、全屏游戏/视频自动隐藏与低功耗帧率策略。
 
+### 下载管理与音乐标签内嵌
+- **独立「下载管理」页面**：侧边栏实时显示活跃下载数量角标，支持每首歌的下载进度条、字节数、音质与状态徽章、分类筛选（全部 / 下载中 / 已完成 / 已跳过或失败）、单曲取消/重试/资源管理器定位文件及历史持久化。
+- **自定义命名与音质**：独立于在线播放音质的下载音质设置；支持 `{title}`、`{artist}`、`{album}`、`{index}` 命名模板与实时预览。
+- **双重查重与重复文件策略**：下载队列防重复 + 本地目录跨格式（`.flac` / `.mp3` / `.m4a` / `.wav` / `.aac` / `.ogg` / `.opus`）查重，内置 4 种策略：
+  - 跳过已存在文件（推荐）
+  - 覆盖已有文件
+  - 自动重命名保留副本
+  - 仅当新音质更高时覆盖
+- **纯流式元数据标签与专辑封面内嵌**：
+  - **FLAC**：流式写入标准 `VORBIS_COMMENT`（歌名、歌手、唱片集艺术家、专辑、音轨号、歌词）与 `PICTURE` 前置高清专辑封面块 + `PADDING`。
+  - **MP3**：流式写入标准 `ID3v2.3`（UTF-16LE BOM 编码的 `TIT2` / `TPE1` / `TPE2` / `TALB` / `TRCK`、`USLT` 歌词帧与 `APIC` 前置专辑封面帧）。
+  - 80KB 分块流式处理，Hi-Res 无损大文件亦不暴涨内存；可选同步导出同目录 `.lrc` 歌词文件（含翻译）。
+
+### 账号、发现与云盘
+- **账号与风控**：支持二维码扫码登录、手机号登录、自动匿名游客态、设备声明以及 `X-Real-IP` / 代理 / `AdditionalParameters` 可视化配置。
+- **完整音乐发现**：个性推荐（每日推荐 / 推荐歌单 / 排行榜）、浏览发现、私人漫游 FM、我的收藏、我的歌单（含心动模式）、聚合搜索（单曲 / 歌单 / 专辑 / 歌手）、最近播放历史。
+- **网易云盘管理**：支持浏览云盘歌曲、本地音乐上传至网易云盘与云盘歌曲删除。
+
+---
+
+## 全局快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl + Alt + P` | 播放 / 暂停 |
+| `Ctrl + Alt + ←` | 上一首 |
+| `Ctrl + Alt + →` | 下一首 |
+| `Ctrl + Alt + D` | 显示 / 隐藏桌面歌词 |
+| `Ctrl + Alt + L` | 锁定 / 解锁桌面歌词（鼠标穿透） |
+
+---
+
+## 安装与使用
+
+### 方式一：直接下载安装程序（推荐）
+前往 [Releases](https://github.com/ChaunSh/WxPlayer/releases) 页面下载最新版 **`NewPlayer-Setup-x.y.z-x64.exe`**：
+- 支持 **Windows 10 (19041+) / Windows 11 x64**；
+- 已完整自包含 `.NET 10` 与 `Windows App SDK 1.7` 运行时，**无需额外安装任何运行库**；
+- 支持仅当前用户安装（无需管理员权限）或为所有用户安装。
+
+### 方式二：从源码构建
+
+**环境要求**：
+- Windows 10 (19041+) / Windows 11 x64
+- [.NET 10 SDK](https://dotnet.microsoft.com/)
+- 如需打包安装程序：安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php)（`winget install JRSoftware.InnoSetup`）
+
+**编译运行**：
 ```powershell
+# 编译 Release x64
+.\Build-NewPlayer.ps1
+
+# 或直接使用 dotnet CLI
 dotnet build NewPlayer.sln -c Release -p:Platform=x64
 ```
 
-运行产物位于 `NewPlayer\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\NewPlayer.exe`。
+**发布完全自包含版本并打包安装程序**：
+```powershell
+.\installer\build-installer.ps1 -Version "1.0.1"
+```
+生成的安装包位于 `installer\Output\NewPlayer-Setup-1.0.1-x64.exe`。
+
+---
+
+## 项目结构
+
+```text
+NewPlayer/
+├── NewPlayer/                    # WinUI 3 主程序源码
+│   ├── Assets/                   # 图标、FluentUISystemIcons 字体与占位图
+│   ├── Controls/                 # Win2D 歌词画布、流体封面背景、播放控制栏、热词桌面歌词控件
+│   ├── Models/                   # 曲目、歌单、歌词、下载任务与应用配置模型
+│   ├── Resources/                # 全局图标字典与资源定义
+│   ├── Services/                 # 网易云接口封装、音频播放、下载管理、流式标签写入、缓存与托盘服务
+│   └── Views/                    # 主窗口、沉浸播放页、桌面歌词窗、下载管理页、设置页与各内容页
+├── libs/
+│   └── HyPlayer.NeteaseApi/      # 网易云音乐 API 请求与加解密内核
+├── installer/                    # Inno Setup 简体中文打包脚本与构建脚本
+├── Build-NewPlayer.ps1           # 快速构建脚本
+└── NewPlayer.sln                 # Visual Studio / dotnet 解决方案
+```
+
+---
+
+## 数据与缓存路径
+
+所有用户配置、会话、队列、下载历史与磁盘缓存均保存在本地用户目录（不写注册表配置）：
+- `%LOCALAPPDATA%\NewPlayer\settings.json`：应用与桌面歌词设置
+- `%LOCALAPPDATA%\NewPlayer\downloads.json`：下载历史记录
+- `%LOCALAPPDATA%\NewPlayer\Cache\`：专辑封面与歌词 LRU 磁盘缓存（默认上限 256 MB，可在设置页一键清理）
+- 默认歌曲下载目录：`%USERPROFILE%\Music\NewPlayer`（可在「设置 → 下载设置」自定义）
+
+---
+
+## 致谢与声明
+
+- 感谢 [HyPlayer/HyPlayer](https://github.com/HyPlayer/HyPlayer) 提供的 `HyPlayer.NeteaseApi` 接口实现；
+- 感谢 [cnbluefire/HotLyric](https://github.com/cnbluefire/HotLyric) 与 `BlueFire.Toolkit.WinUI3` 提供的 WinUI 3 透明桌面歌词设计参考与底层支撑；
+- 界面设计与动效风格参考了 LyricEase。
+
+> **免责声明**：本项目仅供个人学习与技术交流使用，所有音乐数据与版权均归网易云音乐及相关版权方所有。请支持正版音乐，严禁将本项目用于任何商业用途或侵权行为。
