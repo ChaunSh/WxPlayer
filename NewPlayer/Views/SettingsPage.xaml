@@ -129,6 +129,26 @@
                                 <ToggleSwitch x:Name="SwPreloadNext" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
                                               Toggled="PreloadNextToggle_Toggled" />
                             </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="音频响度均衡" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="自动平衡不同歌曲之间的音量响度差异（目标 -14 dBFS 并带峰值限幅防削波，与音频直通互斥）"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwLoudnessNorm" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="AudioProcessingToggle_Toggled" />
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="音频直通（WASAPI 独占）" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="绕过 Windows 系统混音器直通声卡硬件输出，与响度均衡互斥以保证源码直出（不支持时自动回退）"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwExclusiveAudio" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="AudioProcessingToggle_Toggled" />
+                            </Grid>
                         </StackPanel>
                     </Border>
 

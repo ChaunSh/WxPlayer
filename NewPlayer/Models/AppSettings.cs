@@ -11,6 +11,8 @@ public sealed class AppSettings
     public string AudioDeviceId { get; set; } = string.Empty;
     public int AudioBufferSeconds { get; set; } = 3; // 0 ~ 15 seconds pre-buffer for poor networks
     public bool PreloadNextTrack { get; set; } = true;
+    public bool EnableLoudnessNormalization { get; set; } = false;
+    public bool EnableExclusiveAudio { get; set; } = false;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = true;
     public bool ShowTranslationInPlayer { get; set; } = true;

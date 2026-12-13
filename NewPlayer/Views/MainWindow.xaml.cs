@@ -80,6 +80,7 @@ public sealed partial class MainWindow : Window
         BarVolumeText.Text = $"{(int)Math.Round(BarVolumeSlider.Value)}";
         UpdateVolumeGlyph(BarVolumeSlider.Value);
         _suppressVolumeEvent = false;
+        UpdateVolumeControlEnabled(AppServices.Playback.IsExclusiveAudioActive);
         UpdatePlaybackModeIcon(AppServices.Playback.Mode);
         RefreshQueueList();
         SyncDesktopLyricWindow();
@@ -343,6 +344,8 @@ public sealed partial class MainWindow : Window
             UpdateVolumeGlyph(BarVolumeSlider.Value);
             _suppressVolumeEvent = false;
         });
+        AppServices.Playback.ExclusiveAudioStateChanged += exclusive => DispatcherQueue.TryEnqueue(() =>
+            UpdateVolumeControlEnabled(exclusive));
         AppServices.Playback.PlaybackStatusMessage += msg => DispatcherQueue.TryEnqueue(() => ShowToast(msg, InfoBarSeverity.Warning));
 
         AppServices.Settings.SettingsChanged += () => DispatcherQueue.TryEnqueue(() =>
@@ -962,6 +965,13 @@ public sealed partial class MainWindow : Window
     private void BarPrevBtn_Click(object sender, RoutedEventArgs e) => _ = AppServices.Playback.PreviousAsync();
     private void BarPlayPauseBtn_Click(object sender, RoutedEventArgs e) => AppServices.Playback.TogglePlayPause();
     private void BarNextBtn_Click(object sender, RoutedEventArgs e) => _ = AppServices.Playback.NextAsync();
+
+    private void UpdateVolumeControlEnabled(bool exclusive)
+    {
+        BarVolumeBtn.IsEnabled = !exclusive;
+        BarVolumeSlider.IsEnabled = !exclusive;
+        ToolTipService.SetToolTip(BarVolumeBtn, exclusive ? "音频直通（独占）模式下已禁用应用内音量调节" : "音量");
+    }
 
     private void BarVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {

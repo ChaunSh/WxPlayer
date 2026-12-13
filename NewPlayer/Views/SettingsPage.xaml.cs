@@ -83,6 +83,10 @@ public sealed partial class SettingsPage : Page
             SwFluidBg.IsOn = s.EnableFluidBackground;
             AudioBufferSecondsBox.Value = Math.Clamp(s.AudioBufferSeconds, 0, 15);
             SwPreloadNext.IsOn = s.PreloadNextTrack;
+            if (s.EnableExclusiveAudio && s.EnableLoudnessNormalization)
+                s.EnableLoudnessNormalization = false;
+            SwLoudnessNorm.IsOn = s.EnableLoudnessNormalization;
+            SwExclusiveAudio.IsOn = s.EnableExclusiveAudio;
             HdrLyricsToggle.IsOn = s.EnableHdrLyrics;
             HdrNits.Value = Math.Clamp(s.HdrLyricNits, 100, 2000);
             HdrNitsRow.Visibility = s.EnableHdrLyrics ? Visibility.Visible : Visibility.Collapsed;
@@ -522,6 +526,26 @@ public sealed partial class SettingsPage : Page
         if (_loading || !IsLoaded) return;
         AppServices.Settings.Settings.PreloadNextTrack = SwPreloadNext.IsOn;
         AppServices.Settings.SaveSettings();
+    }
+
+    private async void AudioProcessingToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        _loading = true;
+        try
+        {
+            if (ReferenceEquals(sender, SwExclusiveAudio) && SwExclusiveAudio.IsOn && SwLoudnessNorm.IsOn)
+                SwLoudnessNorm.IsOn = false;
+            else if (ReferenceEquals(sender, SwLoudnessNorm) && SwLoudnessNorm.IsOn && SwExclusiveAudio.IsOn)
+                SwExclusiveAudio.IsOn = false;
+        }
+        finally { _loading = false; }
+
+        var s = AppServices.Settings.Settings;
+        s.EnableLoudnessNormalization = SwLoudnessNorm.IsOn;
+        s.EnableExclusiveAudio = SwExclusiveAudio.IsOn;
+        AppServices.Settings.SaveSettings();
+        await AppServices.Playback.ApplyAudioProcessingSettingsAsync();
     }
 
     private void GeneralToggle_Toggled(object sender, RoutedEventArgs e)

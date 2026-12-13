@@ -89,7 +89,6 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private bool _hiddenByPause;
     private bool _isOnBattery;
     private DateTimeOffset _lastPowerCheck = DateTimeOffset.MinValue;
-    private DateTimeOffset _lastFullscreenCheck = DateTimeOffset.MinValue;
 
     // Owned STRICTLY by the Win2D Draw thread (never touched or disposed from UI thread while active)
     private CachedLineGeometry? _mainGeom;
@@ -123,8 +122,12 @@ public sealed partial class DesktopLyricWindow : WindowEx
             UpdateChromeVisibility();
         };
 
-        _topmostTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        _topmostTimer.Tick += (_, _) => EnsureTopmost();
+        _topmostTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _topmostTimer.Tick += (_, _) =>
+        {
+            CheckFullscreenState();
+            EnsureTopmost();
+        };
 
         ConfigureHotLyricWindow();
         InitCompositionAnimations();
@@ -249,9 +252,9 @@ public sealed partial class DesktopLyricWindow : WindowEx
             _acrylicHost.SyncSize();
             SetHdrVisible(true);
             LyricCanvas.Paused = false;
-            _topmostTimer.Start();
             EnsureTopmost();
         }
+        _topmostTimer.Start();
     }
 
     public void HideWindow()
@@ -489,6 +492,26 @@ public sealed partial class DesktopLyricWindow : WindowEx
         });
     }
 
+    private void CheckFullscreenState()
+    {
+        if (_isExiting || !_settings.Settings.DesktopLyric.Enabled) return;
+        if (!_settings.Settings.DesktopLyric.HideOnFullscreen)
+        {
+            if (_hiddenByFullscreen)
+            {
+                _hiddenByFullscreen = false;
+                SyncVisibility();
+            }
+            return;
+        }
+        bool fs = IsFullscreenAppRunning();
+        if (fs != _hiddenByFullscreen)
+        {
+            _hiddenByFullscreen = fs;
+            SyncVisibility();
+        }
+    }
+
     private void SyncVisibility()
     {
         if (_isExiting) return;
@@ -578,17 +601,6 @@ public sealed partial class DesktopLyricWindow : WindowEx
                     _isOnBattery = onBattery;
                     DispatcherQueue.TryEnqueue(UpdateFrameRateTarget);
                 }
-            }
-        }
-
-        if (_settings.Settings.DesktopLyric.HideOnFullscreen && now - _lastFullscreenCheck > TimeSpan.FromSeconds(2))
-        {
-            _lastFullscreenCheck = now;
-            bool fs = IsFullscreenAppRunning();
-            if (fs != _hiddenByFullscreen)
-            {
-                _hiddenByFullscreen = fs;
-                DispatcherQueue.TryEnqueue(SyncVisibility);
             }
         }
     }
@@ -1122,11 +1134,33 @@ public sealed partial class DesktopLyricWindow : WindowEx
         _settings.NotifyDesktopLyricChanged();
     }
 
-    private bool IsFullscreenAppRunning()
+    private unsafe bool IsFullscreenAppRunning()
     {
         var fg = GetForegroundWindow();
-        if (fg == 0 || fg == _hwnd) return false;
+        if (fg == 0 || fg == _hwnd || IsIconic(fg)) return false;
+
+        // Ignore desktop wallpaper / taskbar shell windows
+        char* classBuf = stackalloc char[64];
+        int len = GetClassNameW(fg, classBuf, 64);
+        if (len > 0)
+        {
+            var cls = new ReadOnlySpan<char>(classBuf, len);
+            if (cls.SequenceEqual("Progman") || cls.SequenceEqual("WorkerW") ||
+                cls.SequenceEqual("Shell_TrayWnd") || cls.SequenceEqual("Shell_SecondaryTrayWnd"))
+                return false;
+        }
+
         if (!GetWindowRect(fg, out var rect)) return false;
+        var monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if (monitor != 0)
+        {
+            var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+            if (GetMonitorInfoW(monitor, ref mi))
+            {
+                return rect.Left <= mi.rcMonitor.Left && rect.Top <= mi.rcMonitor.Top &&
+                       rect.Right >= mi.rcMonitor.Right && rect.Bottom >= mi.rcMonitor.Bottom;
+            }
+        }
         int sw = GetSystemMetrics(0);
         int sh = GetSystemMetrics(1);
         return rect.Left <= 0 && rect.Top <= 0 && (rect.Right - rect.Left) >= sw && (rect.Bottom - rect.Top) >= sh;
@@ -1167,9 +1201,18 @@ public sealed partial class DesktopLyricWindow : WindowEx
         }
     }
 
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
     [StructLayout(LayoutKind.Sequential)] private struct STYLESTRUCT { public uint styleOld; public uint styleNew; }
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public uint cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct SYSTEM_POWER_STATUS
     {
@@ -1185,6 +1228,10 @@ public sealed partial class DesktopLyricWindow : WindowEx
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtrW(nint hWnd, int nIndex, nint dwNewLong);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(nint hWnd);
+    [DllImport("user32.dll")] private static unsafe extern int GetClassNameW(nint hWnd, char* lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hWnd, uint dwFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetMonitorInfoW(nint hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);

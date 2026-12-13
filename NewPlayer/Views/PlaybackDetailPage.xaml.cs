@@ -49,6 +49,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         DetailVolumeText.Text = $"{(int)Math.Round(DetailVolumeSlider.Value)}";
         UpdateVolumeGlyph(DetailVolumeSlider.Value);
         _suppressVol = false;
+        UpdateVolumeControlEnabled(AppServices.Playback.IsExclusiveAudioActive);
 
         AppServices.Playback.CurrentTrackChanged += track => DispatcherQueue.TryEnqueue(() => UpdateTrack(track));
         AppServices.Playback.LyricsChanged += _ => DispatcherQueue.TryEnqueue(ApplyLyrics);
@@ -69,7 +70,10 @@ public sealed partial class PlaybackDetailPage : UserControl
             DetailVolumeText.Text = $"{(int)Math.Round(DetailVolumeSlider.Value)}";
             UpdateVolumeGlyph(DetailVolumeSlider.Value);
             _suppressVol = false;
+        UpdateVolumeControlEnabled(AppServices.Playback.IsExclusiveAudioActive);
         });
+        AppServices.Playback.ExclusiveAudioStateChanged += exclusive => DispatcherQueue.TryEnqueue(() =>
+            UpdateVolumeControlEnabled(exclusive));
         AppServices.Netease.LikedSongsChanged += () => DispatcherQueue.TryEnqueue(RefreshLikeIcon);
 
         AppServices.Settings.DesktopLyricSettingsChanged += () => DispatcherQueue.TryEnqueue(() =>
@@ -387,6 +391,13 @@ public sealed partial class PlaybackDetailPage : UserControl
         if (lyrics) LyricCanvas.SetOverlayVisible(_visible);
         if (queue) ShowQueue();
         if (_panes.HasSidePane) Motion.FadeIn(queue ? QueuePaneGrid : LyricsPaneGrid, 285, 16);
+    }
+
+    private void UpdateVolumeControlEnabled(bool exclusive)
+    {
+        DetailVolumeBtn.IsEnabled = !exclusive;
+        DetailVolumeSlider.IsEnabled = !exclusive;
+        ToolTipService.SetToolTip(DetailVolumeBtn, exclusive ? "音频直通（独占）模式下已禁用应用内音量调节" : "音量");
     }
 
     private void DetailVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)

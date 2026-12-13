@@ -20,6 +20,8 @@ public sealed class AudioPlaybackService : IDisposable
     private readonly SettingsService _settings;
     private readonly DiskCacheService _cache;
     private readonly MediaPlayer _player;
+    private WasapiAudioEngine? _wasapi;
+    private bool _exclusiveFallbackToShared;
     private readonly DispatcherQueue _ui = DispatcherQueue.GetForCurrentThread();
     private volatile bool _disposed;
     private readonly List<TrackItem> _queue = [];
@@ -55,14 +57,18 @@ public sealed class AudioPlaybackService : IDisposable
     public string? CurrentQualityFullName { get; private set; }
     public bool IsPersonalFmMode => _isPersonalFm;
     internal bool IsPreview => _previewPosition.HasValue;
-    public bool IsPlaying => !_disposed && _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
-    public bool IsBuffering => _player.PlaybackSession.PlaybackState is MediaPlaybackState.Buffering or MediaPlaybackState.Opening;
+    public bool IsExclusiveAudioActive => _settings.Settings.EnableExclusiveAudio && !_exclusiveFallbackToShared;
+    private bool UseWasapiEngine =>
+        IsExclusiveAudioActive || _settings.Settings.EnableLoudnessNormalization;
+    public bool IsPlaying => !_disposed && (_wasapi is not null ? _wasapi.IsPlaying : _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing);
+    public bool IsBuffering => _wasapi is not null ? _wasapi.IsBuffering : _player.PlaybackSession.PlaybackState is MediaPlaybackState.Buffering or MediaPlaybackState.Opening;
     public TimeSpan Position
     {
         get
         {
             if (_disposed) return TimeSpan.Zero;
             if (_previewPosition is { } preview) return preview;
+            if (_wasapi is { } w) return w.Position;
             try { return _player.PlaybackSession.Position; }
             catch (COMException) { return TimeSpan.Zero; } // Media Foundation can abort reads during a source change.
             catch (ObjectDisposedException) { return TimeSpan.Zero; }
@@ -73,6 +79,7 @@ public sealed class AudioPlaybackService : IDisposable
         get
         {
             if (_disposed) return TimeSpan.Zero;
+            if (_wasapi is { } w && w.Duration > TimeSpan.Zero) return w.Duration;
             try
             {
                 var d = _player.PlaybackSession.NaturalDuration;
@@ -91,6 +98,7 @@ public sealed class AudioPlaybackService : IDisposable
         {
             var clamped = Math.Clamp(value, 0, 1);
             _player.Volume = clamped;
+            if (_wasapi is { IsExclusive: false } w) w.Volume = (float)clamped;
             _settings.Settings.Volume = clamped;
             VolumeChanged?.Invoke(clamped);
         }
@@ -118,6 +126,7 @@ public sealed class AudioPlaybackService : IDisposable
     public event Action? QueueChanged;
     public event Action<PlaybackMode>? PlaybackModeChanged;
     public event Action<double>? VolumeChanged;
+    public event Action<bool>? ExclusiveAudioStateChanged;
     public event Action<string>? PlaybackStatusMessage;
 
     public AudioPlaybackService(NeteaseService netease, SettingsService settings, DiskCacheService cache)
@@ -204,6 +213,35 @@ public sealed class AudioPlaybackService : IDisposable
         catch
         {
             _player.AudioDevice = null;
+        }
+        if (_wasapi is not null && CurrentTrack is not null)
+        {
+            _exclusiveFallbackToShared = false;
+            await LoadAndPlayCurrentAsync(resumePosition: Position, isRetry: true);
+        }
+    }
+
+    public async Task ApplyAudioProcessingSettingsAsync()
+    {
+        _exclusiveFallbackToShared = false;
+        if (_settings.Settings.EnableExclusiveAudio && _settings.Settings.EnableLoudnessNormalization)
+            _settings.Settings.EnableLoudnessNormalization = false;
+        ExclusiveAudioStateChanged?.Invoke(IsExclusiveAudioActive);
+        bool needWasapi = UseWasapiEngine;
+        bool wantExclusive = _settings.Settings.EnableExclusiveAudio;
+        bool wantNormalize = !wantExclusive && _settings.Settings.EnableLoudnessNormalization;
+
+        if (_wasapi is { } w && needWasapi && w.IsExclusive == wantExclusive)
+        {
+            w.NormalizeLoudness = wantNormalize;
+            return;
+        }
+        if (CurrentTrack is not null && (_wasapi is not null || _player.Source is not null))
+        {
+            var pos = Position;
+            bool wasPlaying = IsPlaying;
+            await LoadAndPlayCurrentAsync(resumePosition: pos, isRetry: true);
+            if (!wasPlaying) TogglePlayPause();
         }
     }
 
@@ -313,6 +351,20 @@ public sealed class AudioPlaybackService : IDisposable
     public void TogglePlayPause()
     {
         if (CurrentTrack is null) return;
+        if (_wasapi is { } w)
+        {
+            if (w.IsPlaying)
+            {
+                _wantPlay = false;
+                w.Pause();
+            }
+            else
+            {
+                _wantPlay = true;
+                w.Play();
+            }
+            return;
+        }
         if (_player.Source is null)
         {
             _ = LoadAndPlayCurrentAsync(_previewPosition);
@@ -333,7 +385,7 @@ public sealed class AudioPlaybackService : IDisposable
 
     public void Seek(TimeSpan position)
     {
-        if (_disposed || (!IsPreview && _player.Source is null)) return;
+        if (_disposed || (!IsPreview && _wasapi is null && _player.Source is null)) return;
         var dur = Duration;
         if (dur <= TimeSpan.Zero) return;
         var target = position < TimeSpan.Zero ? TimeSpan.Zero : (position > dur ? dur : position);
@@ -342,6 +394,11 @@ public sealed class AudioPlaybackService : IDisposable
         {
             _previewPosition = target;
             SeekCompleted?.Invoke();
+            return;
+        }
+        if (_wasapi is { } w)
+        {
+            w.Seek(target);
             return;
         }
         _player.PlaybackSession.Position = target;
@@ -371,7 +428,8 @@ public sealed class AudioPlaybackService : IDisposable
         if (autoAdvance && Mode == PlaybackMode.RepeatOne && !_isPersonalFm)
         {
             Seek(TimeSpan.Zero);
-            _player.Play();
+            if (_wasapi is { } w) w.Play();
+            else _player.Play();
             return;
         }
 
@@ -495,6 +553,11 @@ public sealed class AudioPlaybackService : IDisposable
 
     private void ReleaseSource()
     {
+        if (_wasapi is { } w)
+        {
+            _wasapi = null;
+            w.Dispose();
+        }
         if (_player.Source is not { } source) return;
         _player.Pause();
         _player.Source = null;
@@ -711,8 +774,51 @@ public sealed class AudioPlaybackService : IDisposable
 
         try
         {
-            var source = MediaSource.CreateFromUri(new Uri(playUri));
             int bufferSeconds = isLocalPreload ? 0 : Math.Clamp(_settings.Settings.AudioBufferSeconds, 0, 15);
+            if (UseWasapiEngine)
+            {
+                bool exclusive = _settings.Settings.EnableExclusiveAudio && !_exclusiveFallbackToShared;
+                bool normalize = !exclusive && _settings.Settings.EnableLoudnessNormalization;
+                var engine = new WasapiAudioEngine();
+                engine.Ended += () => _ui.TryEnqueue(() =>
+                {
+                    if (!_disposed && _wasapi == engine) _ = NextAsync(autoAdvance: true);
+                });
+                engine.SeekCompleted += () => _ui.TryEnqueue(() =>
+                {
+                    if (!_disposed && _wasapi == engine) SeekCompleted?.Invoke();
+                });
+                engine.StateChanged += playing => _ui.TryEnqueue(() =>
+                {
+                    if (_disposed || _wasapi != engine) return;
+                    if (playing) _streamRetryCount = 0;
+                    UpdateSmtcState();
+                    PlaybackStateChanged?.Invoke(playing);
+                    if (playing) SchedulePreloadNext();
+                });
+                engine.Failed += msg => _ui.TryEnqueue(() =>
+                {
+                    if (_disposed || _wasapi != engine) return;
+                    if (exclusive)
+                    {
+                        _exclusiveFallbackToShared = true;
+                        ExclusiveAudioStateChanged?.Invoke(false);
+                        PlaybackStatusMessage?.Invoke($"音频独占模式启动失败（{msg}），已自动回退到共享模式。");
+                        _ = LoadAndPlayCurrentAsync(resumePosition: Position, isRetry: true);
+                    }
+                    else
+                    {
+                        HandleMediaFailed(msg);
+                    }
+                });
+                _wasapi = engine;
+                UpdateSmtcMetadata(track, CurrentCoverLocalPath);
+                engine.Start(playUri, _settings.Settings.AudioDeviceId, exclusive, normalize,
+                    exclusive ? 1.0f : (float)_player.Volume, resumePosition, bufferSeconds);
+                return;
+            }
+
+            var source = MediaSource.CreateFromUri(new Uri(playUri));
             if (bufferSeconds > 0)
             {
                 await source.OpenAsync().AsTask(token);
@@ -883,7 +989,8 @@ public sealed class AudioPlaybackService : IDisposable
             case SystemMediaTransportControlsButton.Pause:
                 _wantPlay = false;
                 CancelStallWatch();
-                _player.Pause();
+                if (_wasapi is { } w) w.Pause();
+                else _player.Pause();
                 break;
             case SystemMediaTransportControlsButton.Next:
                 _ = NextAsync();
@@ -898,6 +1005,13 @@ public sealed class AudioPlaybackService : IDisposable
     {
         try
         {
+            if (_wasapi is { } w)
+            {
+                _player.SystemMediaTransportControls.PlaybackStatus = w.IsPlaying
+                    ? MediaPlaybackStatus.Playing
+                    : w.IsBuffering ? MediaPlaybackStatus.Changing : MediaPlaybackStatus.Paused;
+                return;
+            }
             _player.SystemMediaTransportControls.PlaybackStatus = _player.PlaybackSession.PlaybackState switch
             {
                 MediaPlaybackState.Playing => MediaPlaybackStatus.Playing,

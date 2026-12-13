@@ -265,8 +265,15 @@ internal sealed class LyricSurface : ILyricView
             foreach (var row in _rows.Values)
             {
                 bool current = row.Index == active, hovered = row.Index == hover;
-                float distance = Math.Abs(row.Index - Math.Max(0, active));
-                float opacity = current ? 1 : hovered ? 0.91f : browsing ? 0.65f : Math.Max(0.26f, 0.66f - distance * 0.078f);
+                int distance = Math.Abs(row.Index - Math.Max(0, active));
+                float opacity = current ? 1f : hovered ? 0.92f : browsing ? 0.58f : distance switch
+                {
+                    1 => 0.62f,
+                    2 => 0.42f,
+                    3 => 0.28f,
+                    4 => 0.20f,
+                    _ => 0.15f
+                };
                 float edge = Math.Min(row.Bottom + y, _height - row.Top - y) / Math.Min(88, _height * 0.24f);
                 float alpha = opacity * Math.Clamp(edge, 0, 1);
                 row.Style(alpha, current ? ActiveScale : hovered ? 0.99f : 0.93f, hovered, instant);

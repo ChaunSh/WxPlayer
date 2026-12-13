@@ -277,7 +277,7 @@
                     </StackPanel>
 
                     <!-- Exact LyricEase PlaybackDetailView Volume Flyout (FluentIcon + 28px Number + 200px Slider) -->
-                    <Button HorizontalAlignment="Right" Style="{StaticResource ImmersiveCircleBtnStyle}" ToolTipService.ToolTip="音量">
+                    <Button x:Name="DetailVolumeBtn" HorizontalAlignment="Right" Style="{StaticResource ImmersiveCircleBtnStyle}" ToolTipService.ToolTip="音量">
                         <FontIcon x:Name="DetailVolumeIcon"
                                   FontFamily="{StaticResource FluentIcons}"
                                   Glyph="{StaticResource FluentFontIconVolume2}"

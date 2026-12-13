@@ -288,11 +288,38 @@ try
     Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: true, HdrLyricNits: 950, AudioBufferSeconds: 6, PreloadNextTrack: false }
         && scratch.GetFiles().Length == 1, "A failed write must preserve settings and remove temporary file");
     File.WriteAllText(path, "{}", System.Text.Encoding.UTF8);
-    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: false, HdrLyricNits: 600, AudioBufferSeconds: 3, PreloadNextTrack: true }, "Default settings and UTF-8 BOM");
-    Console.WriteLine("PASS  Streamed queue, settings persistence, interrupted write, HDR and buffer defaults");
+    Check(JsonFile.Read<AppSettings>(path, opts) is
+        { EnableHdrLyrics: false, HdrLyricNits: 600, AudioBufferSeconds: 3, PreloadNextTrack: true,
+          EnableLoudnessNormalization: false, EnableExclusiveAudio: false }, "Default settings and UTF-8 BOM");
+    Console.WriteLine("PASS  Streamed queue, settings persistence, interrupted write, HDR and audio defaults");
 }
 finally
 {
     foreach (var file in scratch.GetFiles()) file.Delete();
     scratch.Delete();
+}
+
+{
+    var norm = new LoudnessNormalizer();
+    var loud = new float[4800 * 2];
+    for (int i = 0; i < loud.Length; i++) loud[i] = 0.85f * MathF.Sin(i * 0.05f);
+    for (int b = 0; b < 12; b++) norm.Process(loud.AsSpan(), 2, 48000, normalize: true, volume: 1f);
+    Check(norm.CurrentGain < 0.7f, "Loudness normalizer attenuates overly loud tracks");
+
+    norm.Reset();
+    var quiet = new float[4800 * 2];
+    for (int i = 0; i < quiet.Length; i++) quiet[i] = 0.04f * MathF.Sin(i * 0.05f);
+    for (int b = 0; b < 25; b++)
+    {
+        for (int i = 0; i < quiet.Length; i++) quiet[i] = 0.04f * MathF.Sin(i * 0.05f);
+        norm.Process(quiet.AsSpan(), 2, 48000, normalize: true, volume: 1f);
+    }
+    Check(norm.CurrentGain > 1.8f, "Loudness normalizer boosts quiet tracks");
+    Check(quiet.All(s => MathF.Abs(s) <= 0.99f), "Peak limiter keeps samples below clipping ceiling");
+
+    norm.Reset();
+    var silence = new float[4800 * 2];
+    norm.Process(silence.AsSpan(), 2, 48000, normalize: true, volume: 1f);
+    Check(MathF.Abs(norm.CurrentGain - 1f) < 0.01f, "Noise gate leaves silence unboosted");
+    Console.WriteLine("PASS  Loudness normalization attenuation, boost, peak limiter and silence gate");
 }
