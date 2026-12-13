@@ -26,8 +26,36 @@ public sealed partial class SettingsPage : Page
     {
         InitializeComponent();
         _hdrDisplay.Changed += DrawHdrPreview;
-        Unloaded += (_, _) => _hdrDisplay.Dispose();
+        AppServices.Settings.DesktopLyricSettingsChanged += OnDesktopLyricSettingsChanged;
+        Unloaded += (_, _) =>
+        {
+            AppServices.Settings.DesktopLyricSettingsChanged -= OnDesktopLyricSettingsChanged;
+            _hdrDisplay.Dispose();
+        };
         Loaded += SettingsPage_Loaded;
+    }
+
+    private void OnDesktopLyricSettingsChanged()
+    {
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            if (_loading || !IsLoaded || DlLocked is null) return;
+            _loading = true;
+            try
+            {
+                var dl = AppServices.Settings.Settings.DesktopLyric;
+                DlEnabled.IsOn = dl.Enabled;
+                DlLocked.IsOn = dl.IsLocked;
+                DlKeepLocked.IsChecked = dl.KeepLocked;
+                DlDoubleClickUnlock.IsChecked = dl.DoubleClickToUnlock;
+                DlExcludeCapture.IsOn = dl.ExcludeFromScreenCapture;
+                RefreshOffsetText();
+            }
+            finally
+            {
+                _loading = false;
+            }
+        });
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -54,9 +82,10 @@ public sealed partial class SettingsPage : Page
 
     private void UpdateTabVisibility()
     {
-        if (PanelGeneral is null || PanelDownload is null || PanelLyricCommon is null || PanelLyricStyle is null || PanelNetwork is null)
+        if (PanelGeneral is null || PanelAudio is null || PanelDownload is null || PanelLyricCommon is null || PanelLyricStyle is null || PanelNetwork is null)
             return;
         PanelGeneral.Visibility = SettingsTabs.SelectedItem == TabGeneral ? Visibility.Visible : Visibility.Collapsed;
+        PanelAudio.Visibility = SettingsTabs.SelectedItem == TabAudio ? Visibility.Visible : Visibility.Collapsed;
         PanelDownload.Visibility = SettingsTabs.SelectedItem == TabDownload ? Visibility.Visible : Visibility.Collapsed;
         PanelLyricCommon.Visibility = SettingsTabs.SelectedItem == TabLyricCommon ? Visibility.Visible : Visibility.Collapsed;
         PanelLyricStyle.Visibility = SettingsTabs.SelectedItem == TabLyricStyle ? Visibility.Visible : Visibility.Collapsed;
@@ -81,14 +110,19 @@ public sealed partial class SettingsPage : Page
             LyricScalePercentText.Text = $"{(int)LyricScaleSlider.Value}%";
             LyricScaleSliderRow.Visibility = s.PlayerLyricScaleMode == "Custom" ? Visibility.Visible : Visibility.Collapsed;
             SwFluidBg.IsOn = s.EnableFluidBackground;
-            AudioBufferSecondsBox.Value = Math.Clamp(s.AudioBufferSeconds, 0, 15);
+            int bufSec = Math.Clamp(s.AudioBufferSeconds, 0, 10);
+            AudioBufferSlider.Value = bufSec;
+            AudioBufferText.Text = FormatBufferSeconds(bufSec);
             SwPreloadNext.IsOn = s.PreloadNextTrack;
+            SwSkipVip.IsOn = s.SkipVipTracks;
             if (s.EnableExclusiveAudio && s.EnableLoudnessNormalization)
                 s.EnableLoudnessNormalization = false;
             SwLoudnessNorm.IsOn = s.EnableLoudnessNormalization;
             SwExclusiveAudio.IsOn = s.EnableExclusiveAudio;
             HdrLyricsToggle.IsOn = s.EnableHdrLyrics;
-            HdrNits.Value = Math.Clamp(s.HdrLyricNits, 100, 2000);
+            int hdrNits = Math.Clamp(s.HdrLyricNits, 100, 2000);
+            HdrNitsSlider.Value = hdrNits;
+            HdrNitsText.Text = $"{hdrNits} 尼特";
             HdrNitsRow.Visibility = s.EnableHdrLyrics ? Visibility.Visible : Visibility.Collapsed;
             RefreshHdrPreview();
             SwMinToTray.IsOn = s.MinimizeToTrayOnClose;
@@ -98,6 +132,7 @@ public sealed partial class SettingsPage : Page
             AudioDeviceCombo.ItemsSource = devices;
             AudioDeviceCombo.SelectedItem = devices.FirstOrDefault(d => d.Id == s.AudioDeviceId) ?? devices.FirstOrDefault();
             RefreshCacheSizeText();
+            RefreshMemoryUsageText();
 
             // Download settings
             SelectComboByTag(DownloadQualityCombo, s.DownloadQuality);
@@ -115,12 +150,14 @@ public sealed partial class SettingsPage : Page
             DlEnabled.IsOn = dl.Enabled;
             DlLocked.IsOn = dl.IsLocked;
             DlKeepLocked.IsChecked = dl.KeepLocked;
+            DlDoubleClickUnlock.IsChecked = dl.DoubleClickToUnlock;
             SelectComboByTag(DlSecondRowCombo, dl.SecondRowType);
             SelectComboByTag(DlAlignCombo, dl.Alignment);
             DlKaraoke.IsOn = dl.KaraokeEnabled;
             DlHideOnPaused.IsOn = dl.HideOnPaused;
             DlAlwaysShowBg.IsOn = dl.AlwaysShowBackground;
             DlHideFullscreen.IsOn = dl.HideOnFullscreen;
+            DlExcludeCapture.IsOn = dl.ExcludeFromScreenCapture;
             DlAutoResetPos.IsChecked = dl.AutoResetWindowPos;
             RefreshOffsetText();
 
@@ -296,18 +333,45 @@ public sealed partial class SettingsPage : Page
     private void SyncCustomColorBoxes()
     {
         var dl = AppServices.Settings.Settings.DesktopLyric;
-        DlColorLyric.Text = dl.LyricColor;
-        DlColorLyricStroke.Text = dl.LyricStrokeColor;
-        DlColorKaraoke.Text = dl.KaraokeColor;
-        DlColorKaraokeStroke.Text = dl.KaraokeStrokeColor;
-        DlColorBg.Text = dl.BackgroundColor;
-        DlColorBorder.Text = dl.BorderColor;
+        UpdateColorSwatch(SwatchLyric, HexLyric, dl.LyricColor);
+        UpdateColorSwatch(SwatchLyricStroke, HexLyricStroke, dl.LyricStrokeColor);
+        UpdateColorSwatch(SwatchKaraoke, HexKaraoke, dl.KaraokeColor);
+        UpdateColorSwatch(SwatchKaraokeStroke, HexKaraokeStroke, dl.KaraokeStrokeColor);
+        UpdateColorSwatch(SwatchBg, HexBg, dl.BackgroundColor);
+        UpdateColorSwatch(SwatchBorder, HexBorder, dl.BorderColor);
     }
+
+    private static void UpdateColorSwatch(Border swatch, TextBlock hexText, string hex)
+    {
+        var c = ParseColor(hex);
+        swatch.Background = new SolidColorBrush(c);
+        hexText.Text = FormatHexArgb(c);
+    }
+
+    private static string FormatHexArgb(Color c) => $"#{c.A:X2}{c.R:X2}{c.G:X2}{c.B:X2}";
+
+    private static string FormatBufferSeconds(int sec) => sec <= 0 ? "关闭" : $"{sec} 秒";
 
     private void RefreshCacheSizeText()
     {
         double mb = AppServices.Cache.GetTotalCacheBytes() / (1024.0 * 1024.0);
         CacheSizeText.Text = $"已缓存 {mb:F2} MB（上限 {AppServices.Settings.Settings.DiskCacheLimitMb} MB）";
+    }
+
+    private void RefreshMemoryUsageText()
+    {
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            proc.Refresh();
+            double wsMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+            double gcMb = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
+            MemoryUsageText.Text = $"当前占用约 {wsMb:F1} MB（托管堆 {gcMb:F1} MB），点击可清理闲置页面与缓存资源";
+        }
+        catch
+        {
+            MemoryUsageText.Text = "清理闲置页面、历史栈与未使用的托管内存，仅保留当前播放与界面资源";
+        }
     }
 
     private void RefreshOffsetText()
@@ -498,24 +562,26 @@ public sealed partial class SettingsPage : Page
         AppServices.Settings.SaveSettings();
     }
 
-    private void HdrNits_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    private void HdrNitsSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
+        int nits = Math.Clamp((int)Math.Round(e.NewValue), 100, 2000);
+        if (HdrNitsText is not null)
+            HdrNitsText.Text = $"{nits} 尼特";
         if (_loading || !IsLoaded) return;
         var settings = AppServices.Settings.Settings;
-        int nits = Math.Clamp(double.IsFinite(args.NewValue) ? (int)Math.Round(args.NewValue) : settings.HdrLyricNits, 100, 2000);
-        if (sender.Value != nits) sender.Value = nits;
         if (settings.HdrLyricNits == nits) return;
         settings.HdrLyricNits = nits;
         RefreshHdrPreview();
         AppServices.Settings.SaveSettings();
     }
 
-    private void AudioBufferSeconds_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    private void AudioBufferSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
+        int sec = Math.Clamp((int)Math.Round(e.NewValue), 0, 10);
+        if (AudioBufferText is not null)
+            AudioBufferText.Text = FormatBufferSeconds(sec);
         if (_loading || !IsLoaded) return;
         var settings = AppServices.Settings.Settings;
-        int sec = Math.Clamp(double.IsFinite(args.NewValue) ? (int)Math.Round(args.NewValue) : settings.AudioBufferSeconds, 0, 15);
-        if (sender.Value != sec) sender.Value = sec;
         if (settings.AudioBufferSeconds == sec) return;
         settings.AudioBufferSeconds = sec;
         AppServices.Settings.SaveSettings();
@@ -526,6 +592,15 @@ public sealed partial class SettingsPage : Page
         if (_loading || !IsLoaded) return;
         AppServices.Settings.Settings.PreloadNextTrack = SwPreloadNext.IsOn;
         AppServices.Settings.SaveSettings();
+        AppServices.Playback.RefreshPreloadTarget();
+    }
+
+    private void SkipVipToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        AppServices.Settings.Settings.SkipVipTracks = SwSkipVip.IsOn;
+        AppServices.Settings.SaveSettings();
+        AppServices.Playback.RefreshPreloadTarget();
     }
 
     private async void AudioProcessingToggle_Toggled(object sender, RoutedEventArgs e)
@@ -575,6 +650,22 @@ public sealed partial class SettingsPage : Page
         AppServices.Cache.ClearAll();
         RefreshCacheSizeText();
         App.MainWindowInstance?.ShowToast("磁盘缓存已清空。", InfoBarSeverity.Success);
+    }
+
+    private void RefreshMemoryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshMemoryUsageText();
+    }
+
+    private void ReleaseMemoryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindowInstance is null) return;
+        var (beforeMb, afterMb) = App.MainWindowInstance.ReleaseUnusedMemory();
+        RefreshMemoryUsageText();
+        double freed = Math.Max(0, beforeMb - afterMb);
+        App.MainWindowInstance.ShowToast(
+            $"内存释放完成：{beforeMb:F1} MB → {afterMb:F1} MB（释放 {freed:F1} MB）。",
+            InfoBarSeverity.Success);
     }
 
     private void SyncNamingPresetCombo(string pattern)
@@ -701,6 +792,7 @@ public sealed partial class SettingsPage : Page
         dl.Enabled = DlEnabled.IsOn;
         dl.IsLocked = DlLocked.IsOn;
         dl.KeepLocked = DlKeepLocked.IsChecked == true;
+        dl.DoubleClickToUnlock = DlDoubleClickUnlock.IsChecked == true;
         dl.AutoResetWindowPos = DlAutoResetPos.IsChecked == true;
         dl.SecondRowType = (DlSecondRowCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "TranslationOrNext";
         dl.Alignment = (DlAlignCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Center";
@@ -708,6 +800,7 @@ public sealed partial class SettingsPage : Page
         dl.HideOnPaused = DlHideOnPaused.IsOn;
         dl.AlwaysShowBackground = DlAlwaysShowBg.IsOn;
         dl.HideOnFullscreen = DlHideFullscreen.IsOn;
+        dl.ExcludeFromScreenCapture = DlExcludeCapture.IsOn;
 
         dl.FontFamily = DlFontMainCombo.SelectedItem as string ?? "Microsoft YaHei UI";
         dl.WesternFontFamily = NormalizeOptionalFont(DlFontWesternCombo.SelectedItem as string);
@@ -730,19 +823,69 @@ public sealed partial class SettingsPage : Page
     private static string NormalizeOptionalFont(string? font) =>
         string.IsNullOrWhiteSpace(font) || font == FollowMainFontLabel ? string.Empty : font.Trim();
 
-    private void ApplyCustomColorsBtn_Click(object sender, RoutedEventArgs e)
+    private void CustomColorPickerBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (sender is not Button { Tag: string key } btn) return;
         var dl = AppServices.Settings.Settings.DesktopLyric;
-        dl.ThemePreset = "自定义";
-        dl.LyricColor = DlColorLyric.Text.Trim();
-        dl.LyricStrokeColor = DlColorLyricStroke.Text.Trim();
-        dl.KaraokeColor = DlColorKaraoke.Text.Trim();
-        dl.KaraokeStrokeColor = DlColorKaraokeStroke.Text.Trim();
-        dl.BackgroundColor = DlColorBg.Text.Trim();
-        dl.BorderColor = DlColorBorder.Text.Trim();
-        BuildThemePresetCards();
-        AppServices.Settings.NotifyDesktopLyricChanged();
-        App.MainWindowInstance?.ShowToast("已应用自定义 6 色桌面歌词配色。", InfoBarSeverity.Success);
+        string currentHex = key switch
+        {
+            "LyricColor" => dl.LyricColor,
+            "LyricStrokeColor" => dl.LyricStrokeColor,
+            "KaraokeColor" => dl.KaraokeColor,
+            "KaraokeStrokeColor" => dl.KaraokeStrokeColor,
+            "BackgroundColor" => dl.BackgroundColor,
+            "BorderColor" => dl.BorderColor,
+            _ => "#FFFFFFFF"
+        };
+
+        var picker = new ColorPicker
+        {
+            Color = ParseColor(currentHex),
+            IsAlphaEnabled = true,
+            IsAlphaSliderVisible = true,
+            IsAlphaTextInputVisible = true,
+            IsHexInputVisible = true,
+            IsColorChannelTextInputVisible = true
+        };
+
+        void ApplyColor(Color c)
+        {
+            string hex = FormatHexArgb(c);
+            dl.ThemePreset = "自定义";
+            switch (key)
+            {
+                case "LyricColor": dl.LyricColor = hex; break;
+                case "LyricStrokeColor": dl.LyricStrokeColor = hex; break;
+                case "KaraokeColor": dl.KaraokeColor = hex; break;
+                case "KaraokeStrokeColor": dl.KaraokeStrokeColor = hex; break;
+                case "BackgroundColor": dl.BackgroundColor = hex; break;
+                case "BorderColor": dl.BorderColor = hex; break;
+            }
+            SyncCustomColorBoxes();
+            BuildThemePresetCards();
+            AppServices.Settings.NotifyDesktopLyricChanged();
+        }
+
+        picker.ColorChanged += (_, args) => ApplyColor(args.NewColor);
+
+        var doneBtn = new Button
+        {
+            Content = "完成",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Style = (Style)Application.Current.Resources["TealPillButtonStyle"]
+        };
+        var panel = new StackPanel { Spacing = 12, Children = { picker, doneBtn } };
+        var flyout = new Flyout
+        {
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                MaxHeight = Math.Max(260, XamlRoot.Size.Height - 100),
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            }
+        };
+        doneBtn.Click += (_, _) => flyout.Hide();
+        flyout.ShowAt(btn);
     }
 
     private void ResetLyricPosBtn_Click(object sender, RoutedEventArgs e)

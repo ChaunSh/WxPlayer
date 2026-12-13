@@ -275,11 +275,11 @@
                             <!-- Right Circular ControlArea (Exact LyricEase 40x40 + 50x50 PlayPause + Vertical Volume) -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4">
                                 <!-- Chinese Quality Pill -->
-                                <Button x:Name="QualityBadgeBtn" Click="OpenImmersiveBtn_Click"
+                                <Button x:Name="QualityBadgeBtn" Click="QualityBadgeBtn_Click"
                                         Background="{ThemeResource BrandAccentSoftBrush}" BorderThickness="0"
                                         CornerRadius="4" Padding="8,4" Margin="0,0,4,0" VerticalAlignment="Center"
                                         Visibility="Collapsed"
-                                        ToolTipService.ToolTip="当前音质（点击展开播放页切换）">
+                                        ToolTipService.ToolTip="当前音质（点击选择音质）">
                                     <TextBlock x:Name="QualityBadgeText" Text="无损" FontSize="11" FontWeight="SemiBold"
                                                Foreground="{ThemeResource BrandAccentBrush}" />
                                 </Button>
@@ -402,7 +402,11 @@
                                                 </Grid.RowDefinitions>
                                                 <Grid Grid.Row="0" Margin="4,0,4,10">
                                                     <TextBlock x:Name="QueueHeaderText" Text="播放队列 (0)" FontWeight="Bold" FontSize="18" CharacterSpacing="-20" VerticalAlignment="Center" />
-                                                    <Button x:Name="ClearBarQueueButton" Content="清空" HorizontalAlignment="Right" Click="ClearQueueBtn_Click" Padding="10,4" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                        <Button x:Name="LocateCurrentQueueBtn" Content="定位当前播放" Click="LocateCurrentQueueBtn_Click" Padding="10,4"
+                                                                ToolTipService.ToolTip="定位当前播放歌曲；已在首位时再次点击跳转至来源歌单" />
+                                                        <Button x:Name="ClearBarQueueButton" Content="清空" Click="ClearQueueBtn_Click" Padding="10,4" />
+                                                    </StackPanel>
                                                 </Grid>
                                                 <ListView x:Name="QueueListView" Grid.Row="1" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="QueueListView_ItemClick">
                                                     <ListView.ItemTemplate>

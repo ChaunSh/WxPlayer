@@ -62,7 +62,7 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Playlist
 
     public class PlaylistCreateResponse : CodedResponseBase
     {
-
+        [JsonPropertyName("id")] public long Id { get; set; }
     }
 
     public class PlaylistCreateActualRequest : WeApiActualRequestBase, IFakeCheckTokenApi

@@ -56,6 +56,10 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint WDA_NONE = 0x00000000;
+    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+    private const int WH_MOUSE_LL = 14;
+    private const int WM_LBUTTONDOWN = 0x0201;
 
     private const string PlayPathData = "M 6,4.5 C 6,3.5 7.1,2.9 8,3.4 L 20,10.9 C 20.8,11.4 20.8,12.6 20,13.1 L 8,20.6 C 7.1,21.1 6,20.5 6,19.5 Z";
     private const string PausePathData = "M 6,4 C 5.4,4 5,4.4 5,5 L 5,19 C 5,19.6 5.4,20 6,20 L 9.5,20 C 10.1,20 10.5,19.6 10.5,19 L 10.5,5 C 10.5,4.4 10.1,4 9.5,4 Z M 14.5,4 C 13.9,4 13.5,4.4 13.5,5 L 13.5,19 C 13.5,19.6 13.9,20 14.5,20 L 18,20 C 18.6,20 19,19.6 19,19 L 19,5 C 19,4.4 18.6,4 18,4 Z";
@@ -76,6 +80,10 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private readonly DispatcherTimer _topmostTimer;
 
     private nint _hwnd;
+    private nint _mouseHook;
+    private LowLevelMouseProc? _mouseHookProc;
+    private long _lastClickTicks;
+    private POINT _lastClickPt;
     private WindowManager? _windowManager;
     private ExpressionAnimation? _barCenterBind;
     private ExpressionAnimation? _barScaleBind;
@@ -167,6 +175,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         _hwnd = WindowNative.GetWindowHandle(XamlWindow);
 
         ApplyWindowStyles();
+        ApplyDisplayAffinity();
         _windowManager = WindowManager.Get(AppWindow);
         if (_windowManager is not null)
             _windowManager.WindowMessageReceived += WindowManager_WindowMessageReceived;
@@ -250,16 +259,19 @@ public sealed partial class DesktopLyricWindow : WindowEx
         {
             AppWindow.Show(false);
             _acrylicHost.SyncSize();
+            ApplyDisplayAffinity();
             SetHdrVisible(true);
             LyricCanvas.Paused = false;
             EnsureTopmost();
         }
+        UpdateDoubleClickUnlockHook();
         _topmostTimer.Start();
     }
 
     public void HideWindow()
     {
         if (_isExiting) return;
+        UnhookMouseUnlock();
         _transientBgTimer.Stop();
         _topmostTimer.Stop();
         _isHovering = false;
@@ -279,6 +291,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
 
     private void CleanupResources()
     {
+        UnhookMouseUnlock();
         _transientBgTimer.Stop();
         _topmostTimer.Stop();
         _playback.CurrentTrackChanged -= OnTrackChanged;
@@ -337,6 +350,81 @@ public sealed partial class DesktopLyricWindow : WindowEx
         SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, new nint(unchecked((int)exStyle)));
     }
 
+    private void ApplyDisplayAffinity()
+    {
+        if (_hwnd == 0 || _isExiting) return;
+        uint affinity = _settings.Settings.DesktopLyric.ExcludeFromScreenCapture ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+        SetWindowDisplayAffinity(_hwnd, affinity);
+    }
+
+    private void UpdateDoubleClickUnlockHook()
+    {
+        var cfg = _settings.Settings.DesktopLyric;
+        bool wantHook = !_isExiting && _hwnd != 0 && cfg.Enabled && cfg.IsLocked &&
+                        cfg.DoubleClickToUnlock && !_hiddenByFullscreen && !_hiddenByPause && XamlWindow.Visible;
+        if (wantHook)
+        {
+            if (_mouseHook == 0)
+            {
+                _mouseHookProc ??= MouseHookCallback;
+                _lastClickTicks = 0;
+                _mouseHook = SetWindowsHookExW(WH_MOUSE_LL, _mouseHookProc, GetModuleHandleW(null), 0);
+            }
+        }
+        else
+        {
+            UnhookMouseUnlock();
+        }
+    }
+
+    private void UnhookMouseUnlock()
+    {
+        _lastClickTicks = 0;
+        if (_mouseHook != 0)
+        {
+            UnhookWindowsHookEx(_mouseHook);
+            _mouseHook = 0;
+        }
+    }
+
+    private unsafe nint MouseHookCallback(int nCode, nint wParam, nint lParam)
+    {
+        if (nCode >= 0 && wParam == WM_LBUTTONDOWN && _hwnd != 0 && !_isExiting)
+        {
+            var info = *(MSLLHOOKSTRUCT*)lParam.ToPointer();
+            if (GetWindowRect(_hwnd, out var rect) &&
+                info.pt.X >= rect.Left && info.pt.X <= rect.Right &&
+                info.pt.Y >= rect.Top && info.pt.Y <= rect.Bottom)
+            {
+                long now = Environment.TickCount64;
+                uint dblMs = Math.Clamp(GetDoubleClickTime(), 200u, 1000u);
+                if (_lastClickTicks > 0 && (now - _lastClickTicks) <= dblMs &&
+                    Math.Abs(info.pt.X - _lastClickPt.X) <= 8 &&
+                    Math.Abs(info.pt.Y - _lastClickPt.Y) <= 8)
+                {
+                    _lastClickTicks = 0;
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_isExiting || !_settings.Settings.DesktopLyric.IsLocked) return;
+                        _settings.Settings.DesktopLyric.IsLocked = false;
+                        _settings.NotifyDesktopLyricChanged();
+                        ShowBackgroundTransient(TimeSpan.FromSeconds(3));
+                    });
+                }
+                else
+                {
+                    _lastClickTicks = now;
+                    _lastClickPt = info.pt;
+                }
+            }
+            else
+            {
+                _lastClickTicks = 0;
+            }
+        }
+        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
     private static void EnforceWindowFlags(ref uint style, ref uint exStyle, bool locked)
     {
         style &= ~(WS_OVERLAPPEDWINDOW | WS_BORDER);
@@ -365,6 +453,8 @@ public sealed partial class DesktopLyricWindow : WindowEx
             if (_isExiting) return;
             var cfg = _settings.Settings.DesktopLyric;
             ApplyWindowStyles();
+            ApplyDisplayAffinity();
+            UpdateDoubleClickUnlockHook();
 
             var bg = ParseHexColor(cfg.BackgroundColor, Color.FromArgb(255, 44, 44, 44));
             var border = ParseHexColor(cfg.BorderColor, Color.FromArgb(84, 143, 143, 143));
@@ -517,6 +607,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         if (_isExiting) return;
         if (!_settings.Settings.DesktopLyric.Enabled || _hiddenByFullscreen || _hiddenByPause)
         {
+            UnhookMouseUnlock();
             LyricCanvas.Paused = true;
             SetHdrVisible(false);
             AppWindow.Hide();
@@ -524,8 +615,10 @@ public sealed partial class DesktopLyricWindow : WindowEx
         else
         {
             AppWindow.Show(false);
+            ApplyDisplayAffinity();
             SetHdrVisible(true);
             LyricCanvas.Paused = false;
+            UpdateDoubleClickUnlockHook();
         }
     }
 
@@ -1201,10 +1294,21 @@ public sealed partial class DesktopLyricWindow : WindowEx
         }
     }
 
+    private delegate nint LowLevelMouseProc(int nCode, nint wParam, nint lParam);
+
     private const uint MONITOR_DEFAULTTONEAREST = 2;
     [StructLayout(LayoutKind.Sequential)] private struct STYLESTRUCT { public uint styleOld; public uint styleNew; }
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT
+    {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public nuint dwExtraInfo;
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct MONITORINFO
     {
@@ -1235,5 +1339,11 @@ public sealed partial class DesktopLyricWindow : WindowEx
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowDisplayAffinity(nint hWnd, uint dwAffinity);
+    [DllImport("user32.dll")] private static extern nint SetWindowsHookExW(int idHook, LowLevelMouseProc lpfn, nint hMod, uint dwThreadId);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool UnhookWindowsHookEx(nint hhk);
+    [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
+    [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandleW(string? lpModuleName);
     [DllImport("kernel32.dll")] private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
 }

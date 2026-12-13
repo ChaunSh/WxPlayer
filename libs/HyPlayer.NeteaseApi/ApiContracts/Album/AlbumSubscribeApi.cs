@@ -29,7 +29,10 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Album
                 {
                     Id = Request.Id
                 };
-                Url += Request.IsSubscribe ? "sub" : "unsub";
+                Url = Request.IsSubscribe
+                    ? "https://interface.music.163.com/eapi/album/sub"
+                    : "https://interface.music.163.com/eapi/album/unsub";
+                ApiPath = Request.IsSubscribe ? "/api/album/sub" : "/api/album/unsub";
             }
 
             return Task.CompletedTask;

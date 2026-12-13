@@ -9,8 +9,9 @@ public sealed class AppSettings
     public double Volume { get; set; } = 0.75;
     public PlaybackMode PlaybackMode { get; set; } = PlaybackMode.RepeatAll;
     public string AudioDeviceId { get; set; } = string.Empty;
-    public int AudioBufferSeconds { get; set; } = 3; // 0 ~ 15 seconds pre-buffer for poor networks
+    public int AudioBufferSeconds { get; set; } = 3; // 0 ~ 10 seconds pre-buffer for poor networks
     public bool PreloadNextTrack { get; set; } = true;
+    public bool SkipVipTracks { get; set; } = false;
     public bool EnableLoudnessNormalization { get; set; } = false;
     public bool EnableExclusiveAudio { get; set; } = false;
     public bool MinimizeToTrayOnClose { get; set; } = true;
@@ -74,6 +75,8 @@ public sealed class DesktopLyricSettings
     public bool Enabled { get; set; } = false;
     public bool IsLocked { get; set; } = false;
     public bool KeepLocked { get; set; } = false;
+    public bool DoubleClickToUnlock { get; set; } = true;
+    public bool ExcludeFromScreenCapture { get; set; } = false;
     public bool AutoResetWindowPos { get; set; } = true;
     public int LyricOffsetMs { get; set; } = 0;
 

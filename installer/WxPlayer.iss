@@ -1,9 +1,9 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "1.2.7"
+  #define MyAppVersion "1.2.8"
 #endif
 
 #ifndef PublishDir
-  #define PublishDir "..\publish\WxPlayer-1.2.7-x64"
+  #define PublishDir "..\publish\WxPlayer-1.2.8-x64"
 #endif
 
 #define MyAppName "WxPlayer"

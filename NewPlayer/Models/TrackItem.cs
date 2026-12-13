@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NewPlayer.Models;
 
 public enum PlaybackMode
@@ -129,6 +131,9 @@ public sealed class TrackItem
     public long DurationMs { get; set; }
     public bool IsVip { get; set; }
     public bool IsCloudTrack { get; set; }
+    public bool IsCloudUnmatched { get; set; }
+    [JsonIgnore] public bool CanShare => !string.IsNullOrWhiteSpace(Id) && !IsCloudUnmatched;
+    public PlaybackSourceInfo? Source { get; set; }
     public string? RecommendReason { get; set; }
 
     public string DurationText
@@ -244,6 +249,7 @@ public sealed class UserProfileInfo
     public string AvatarUrl { get; set; } = string.Empty;
     public string Signature { get; set; } = string.Empty;
     public int VipType { get; set; }
+    public string VipLabel { get; set; } = string.Empty; // "", "VIP", "SVIP"
     public int Follows { get; set; }
     public int Followeds { get; set; }
     public long ListenSongs { get; set; }
@@ -266,6 +272,26 @@ public sealed class SearchResultsBundle
     public List<ArtistSummary> Artists { get; set; } = [];
 }
 
+public sealed class PlaybackSourceInfo
+{
+    // "playlist", "album", "artist-hot", "artist-all", "daily", "liked", "cloud", "fm", "intelligence", "none"
+    public string Kind { get; set; } = "none";
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string CoverUrl { get; set; } = string.Empty;
+    public string Subtitle { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool CanJump => Kind is "playlist" or "album" or "artist-hot" or "artist-all" or "daily" or "liked" or "cloud";
+}
+
+public sealed class ArtistNavigationArgs
+{
+    public required string ArtistId { get; init; }
+    public string? InitialTab { get; init; } // "hot-songs", "hot-albums", "all-songs", "all-albums"
+    public string? FocusTrackId { get; init; }
+}
+
 public sealed class DetailNavigationArgs
 {
     public required string Kind { get; init; } // "playlist", "album", "daily", "liked"
@@ -273,6 +299,7 @@ public sealed class DetailNavigationArgs
     public string Title { get; init; } = string.Empty;
     public string CoverUrl { get; init; } = string.Empty;
     public string Subtitle { get; init; } = string.Empty;
+    public string? FocusTrackId { get; set; }
 
     // Only keep the view state on the frame's back stack, never the list or visuals.
     internal double ScrollOffset { get; set; }

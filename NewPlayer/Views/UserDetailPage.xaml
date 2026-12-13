@@ -18,10 +18,26 @@
                     <PersonPicture x:Name="UserAvatar" Grid.Column="0" Width="100" Height="100" VerticalAlignment="Center" />
 
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
-                        <TextBlock x:Name="NicknameText" Text="网易云用户" FontSize="32" FontWeight="Bold" CharacterSpacing="-20" />
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock x:Name="NicknameText" Text="网易云用户" FontSize="32" FontWeight="Bold" CharacterSpacing="-20" VerticalAlignment="Center" />
+                            <Border x:Name="VipBadge" Visibility="Collapsed"
+                                    VerticalAlignment="Center" Margin="0,4,0,0"
+                                    Padding="6,1" CornerRadius="5"
+                                    BorderThickness="1" BorderBrush="#FFD4AF37" Background="#22D4AF37">
+                                <TextBlock x:Name="VipBadgeText" Text="VIP" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="#FFE5C158" CharacterSpacing="40" />
+                            </Border>
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="14">
                             <TextBlock x:Name="StatsText" Text="" FontSize="15" Foreground="{ThemeResource SubtleTextBrush}" />
                             <ProgressRing x:Name="LoadingRing" IsActive="True" Width="18" Height="18" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel x:Name="SignaturePanel" Spacing="2" Visibility="Collapsed">
+                            <TextBlock x:Name="SignatureText" Text="" FontSize="14" Foreground="{ThemeResource SubtleTextBrush}"
+                                       MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                       IsTextTrimmedChanged="SignatureText_IsTextTrimmedChanged" />
+                            <HyperlinkButton x:Name="SignatureToggleBtn" Content="展开" Padding="0,2"
+                                             FontSize="13" Visibility="Collapsed" Click="SignatureToggleBtn_Click" />
                         </StackPanel>
                     </StackPanel>
 

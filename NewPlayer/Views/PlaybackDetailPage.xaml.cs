@@ -14,6 +14,8 @@ public sealed partial class PlaybackDetailPage : UserControl
     private readonly PlaybackTimeline _timeline;
     private bool _visible;
     private readonly PlayerPaneState _panes = new();
+    private Microsoft.UI.Composition.CompositionScopedBatch? _transportSlideBatch;
+    private Microsoft.UI.Composition.CompositionScopedBatch? _sideSlideBatch;
     private bool _playing;
     private bool _coverDirty = true;
     private bool _queueDirty = true;
@@ -138,8 +140,11 @@ public sealed partial class PlaybackDetailPage : UserControl
 
     public void SetFullscreen(bool fullscreen)
     {
+        var glyph = GetFluentGlyph(fullscreen ? "FluentFontIconExitFullScreen" : "FluentFontIconEnterFullScreen");
         FullScreenToggle.IsChecked = fullscreen;
-        FullScreenIcon.Glyph = GetFluentGlyph(fullscreen ? "FluentFontIconExitFullScreen" : "FluentFontIconEnterFullScreen");
+        FullScreenIcon.Glyph = glyph;
+        LyricsOnlyFullScreenToggle.IsChecked = fullscreen;
+        LyricsOnlyFullScreenIcon.Glyph = glyph;
     }
 
     private void PlayerRoot_SizeChanged(object sender, SizeChangedEventArgs e) =>
@@ -148,14 +153,53 @@ public sealed partial class PlaybackDetailPage : UserControl
     private void LayoutPlayer(double width, double height)
     {
         if (width <= 0 || height <= 0) return;
+        bool lyricsOnly = _panes.LyricsOnlyActive;
         bool solo = !_panes.HasSidePane;
-        bool compact = !solo && width < 752;
+        bool compact = !solo && !lyricsOnly && width < 752;
         bool shortWindow = height < 640;
         double pad = width < 752 ? 12 : Math.Clamp((width - 720) * 0.11, 20, 72);
-        double gap = compact || solo ? 0 : Math.Clamp(width * 0.034, 22, 60);
+        double gap = compact || solo || lyricsOnly ? 0 : Math.Clamp(width * 0.034, 22, 60);
         double bottom = shortWindow ? 8 : 26;
         Stage.Margin = new Thickness(pad, 50, pad, bottom);
         Stage.ColumnSpacing = gap;
+
+        if (!lyricsOnly)
+        {
+            Transport.Visibility = Visibility.Visible;
+            Transport.IsHitTestVisible = true;
+            Transport.HorizontalAlignment = HorizontalAlignment.Stretch;
+        }
+        else if (_transportSlideBatch is null)
+        {
+            Transport.Visibility = Visibility.Collapsed;
+        }
+
+        if (lyricsOnly)
+        {
+            CoreColumn.Width = new GridLength(0);
+            CompactTransportRow.Height = new GridLength(0);
+            if (_transportSlideBatch is not null)
+            {
+                Grid.SetRow(Transport, 0);
+                Grid.SetColumn(Transport, 0);
+                Grid.SetColumnSpan(Transport, 2);
+                Transport.HorizontalAlignment = HorizontalAlignment.Left;
+            }
+            Grid.SetColumn(SidePane, 0);
+            Grid.SetColumnSpan(SidePane, 2);
+            return;
+        }
+
+        if (_sideSlideBatch is not null)
+        {
+            Grid.SetColumn(SidePane, 0);
+            Grid.SetColumnSpan(SidePane, 2);
+        }
+        else
+        {
+            Grid.SetColumn(SidePane, 1);
+            Grid.SetColumnSpan(SidePane, 1);
+        }
         CoreColumn.Width = compact ? new GridLength(0) : new GridLength(44, GridUnitType.Star);
         CompactTransportRow.Height = compact ? GridLength.Auto : new GridLength(0);
         Grid.SetRow(Transport, compact ? 1 : 0);
@@ -222,7 +266,9 @@ public sealed partial class PlaybackDetailPage : UserControl
         _playing = playing;
         FluidBg.SetPlaying(playing);
         LyricCanvas.SetPlaying(playing);
-        DetailPlayIcon.Glyph = GetFluentGlyph(playing ? "FluentFontIconPause" : "FluentFontIconPlayFilled");
+        var playGlyph = GetFluentGlyph(playing ? "FluentFontIconPause" : "FluentFontIconPlayFilled");
+        DetailPlayIcon.Glyph = playGlyph;
+        LyricsOnlyPlayIcon.Glyph = playGlyph;
     }
 
     private void UpdateVolumeGlyph(double val)
@@ -367,21 +413,176 @@ public sealed partial class PlaybackDetailPage : UserControl
     private void ApplyPane()
     {
         bool lyrics = _panes.LyricsVisible, queue = _panes.QueueVisible;
-        bool move = (SidePane.Visibility == Visibility.Visible) != _panes.HasSidePane;
+        bool lyricsOnly = _panes.LyricsOnlyActive;
+        bool wasControlsVisible = Transport.Visibility == Visibility.Visible && _transportSlideBatch is null;
+        bool wasLyricsOnly = !wasControlsVisible && LyricsPaneGrid.Visibility == Visibility.Visible && _sideSlideBatch is null;
+        bool slideOutLeft = wasControlsVisible && lyricsOnly && Motion.Enabled;
+        bool slideLyricsRightControlsIn = wasLyricsOnly && _panes.ControlsVisible && !lyrics && !queue && Motion.Enabled;
+        bool move = wasControlsVisible && _panes.ControlsVisible &&
+                    ((SidePane.Visibility == Visibility.Visible) != _panes.HasSidePane);
         var origin = TransportCenter();
+        var sideOrigin = new System.Numerics.Vector2(SidePane.ActualOffset.X, SidePane.ActualOffset.Y) + SidePane.ActualSize / 2;
+
+        _transportSlideBatch?.Dispose();
+        _transportSlideBatch = null;
+        _sideSlideBatch?.Dispose();
+        _sideSlideBatch = null;
+
+        Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(SidePane, true);
+        var sv = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(SidePane);
+        sv.StopAnimation("Translation");
+        sv.StopAnimation("Opacity");
+        sv.Properties.InsertVector3("Translation", System.Numerics.Vector3.Zero);
+        sv.Opacity = 1f;
+        SidePane.IsHitTestVisible = true;
+
+        if (_panes.ControlsVisible)
+        {
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(Transport, true);
+            var tv = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(Transport);
+            tv.StopAnimation("Translation");
+            tv.StopAnimation("Opacity");
+            tv.Properties.InsertVector3("Translation", System.Numerics.Vector3.Zero);
+            tv.Opacity = 1f;
+            Transport.IsHitTestVisible = true;
+        }
+
         LyricsPaneToggle.IsChecked = lyrics;
         QueuePaneToggle.IsChecked = queue;
+        LyricsOnlyModeToggle.IsChecked = true;
+        LyricsOnlyQueueToggle.IsChecked = queue;
+        LyricsOnlyUtilityBar.Visibility = lyricsOnly ? Visibility.Visible : Visibility.Collapsed;
+        LyricsOnlyTransportBar.Visibility = lyricsOnly ? Visibility.Visible : Visibility.Collapsed;
         LyricsPaneIcon.Glyph = GetFluentGlyph(lyrics ? "FluentFontIconLyricsFilled" : "FluentFontIconLyricsRegular");
         QueuePaneIcon.Glyph = GetFluentGlyph(queue ? "FluentFontIconListFilled" : "FluentFontIconListRegular");
-        ToolTipService.SetToolTip(LyricsPaneToggle, lyrics ? "隐藏歌词" : "显示歌词");
+        string lyricTip = queue
+            ? "返回歌词视图"
+            : _panes.Mode switch
+            {
+                PlayerDisplayMode.Both => "当前：全部显示（点击切换为仅显示歌词）",
+                PlayerDisplayMode.LyricsOnly => "当前：仅显示歌词（点击切换为仅显示封面与控制）",
+                _ => "当前：仅显示封面与控制（点击切换为全部显示）"
+            };
+        ToolTipService.SetToolTip(LyricsPaneToggle, lyricTip);
+        ToolTipService.SetToolTip(LyricsOnlyModeToggle, lyricTip);
         ToolTipService.SetToolTip(QueuePaneToggle, queue ? "收起队列" : "播放队列");
 
-        if (!lyrics) LyricCanvas.SetOverlayVisible(false);
-        LyricsPaneGrid.Visibility = lyrics ? Visibility.Visible : Visibility.Collapsed;
+        if (!lyrics && !slideLyricsRightControlsIn) LyricCanvas.SetOverlayVisible(false);
+        LyricsPaneGrid.Visibility = (lyrics || slideLyricsRightControlsIn) ? Visibility.Visible : Visibility.Collapsed;
         QueuePaneGrid.Visibility = queue ? Visibility.Visible : Visibility.Collapsed;
-        SidePane.Visibility = _panes.HasSidePane ? Visibility.Visible : Visibility.Collapsed;
+        SidePane.Visibility = (_panes.HasSidePane || slideLyricsRightControlsIn) ? Visibility.Visible : Visibility.Collapsed;
+
+        if (slideOutLeft)
+        {
+            float slideDistance = MathF.Max(320f, Transport.ActualSize.X + 72f);
+            Transport.IsHitTestVisible = false;
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(Transport, true);
+            var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(Transport);
+            var compositor = visual.Compositor;
+            var ease = compositor.CreateCubicBezierEasingFunction(new(0.4f, 0f), new(0.2f, 1f));
+
+            var batch = compositor.CreateScopedBatch(Microsoft.UI.Composition.CompositionBatchTypes.Animation);
+            _transportSlideBatch = batch;
+
+            var transAnim = compositor.CreateVector3KeyFrameAnimation();
+            transAnim.InsertKeyFrame(0f, System.Numerics.Vector3.Zero);
+            transAnim.InsertKeyFrame(1f, new System.Numerics.Vector3(-slideDistance, 0f, 0f), ease);
+            transAnim.Duration = TimeSpan.FromMilliseconds(320);
+
+            var fadeAnim = compositor.CreateScalarKeyFrameAnimation();
+            fadeAnim.InsertKeyFrame(0f, 1f);
+            fadeAnim.InsertKeyFrame(1f, 0f, ease);
+            fadeAnim.Duration = TimeSpan.FromMilliseconds(260);
+
+            visual.StartAnimation("Translation", transAnim);
+            visual.StartAnimation("Opacity", fadeAnim);
+
+            batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_transportSlideBatch != batch) return;
+                _transportSlideBatch = null;
+                batch.Dispose();
+                if (_panes.LyricsOnlyActive)
+                {
+                    Transport.Visibility = Visibility.Collapsed;
+                    visual.Properties.InsertVector3("Translation", System.Numerics.Vector3.Zero);
+                    visual.Opacity = 1f;
+                }
+            });
+            batch.End();
+        }
+        else if (slideLyricsRightControlsIn)
+        {
+            float rightDistance = MathF.Max(360f, SidePane.ActualSize.X * 0.55f + 96f);
+            SidePane.IsHitTestVisible = false;
+            var compositor = sv.Compositor;
+            var easeOut = compositor.CreateCubicBezierEasingFunction(new(0.4f, 0f), new(0.2f, 1f));
+
+            var batch = compositor.CreateScopedBatch(Microsoft.UI.Composition.CompositionBatchTypes.Animation);
+            _sideSlideBatch = batch;
+
+            var sideTrans = compositor.CreateVector3KeyFrameAnimation();
+            sideTrans.InsertKeyFrame(0f, System.Numerics.Vector3.Zero);
+            sideTrans.InsertKeyFrame(1f, new System.Numerics.Vector3(rightDistance, 0f, 0f), easeOut);
+            sideTrans.Duration = TimeSpan.FromMilliseconds(320);
+
+            var sideFade = compositor.CreateScalarKeyFrameAnimation();
+            sideFade.InsertKeyFrame(0f, 1f);
+            sideFade.InsertKeyFrame(1f, 0f, easeOut);
+            sideFade.Duration = TimeSpan.FromMilliseconds(260);
+
+            sv.StartAnimation("Translation", sideTrans);
+            sv.StartAnimation("Opacity", sideFade);
+
+            batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_sideSlideBatch != batch) return;
+                _sideSlideBatch = null;
+                batch.Dispose();
+                if (!_panes.HasSidePane)
+                {
+                    LyricCanvas.SetOverlayVisible(false);
+                    LyricsPaneGrid.Visibility = Visibility.Collapsed;
+                    SidePane.Visibility = Visibility.Collapsed;
+                    sv.Properties.InsertVector3("Translation", System.Numerics.Vector3.Zero);
+                    sv.Opacity = 1f;
+                    SidePane.IsHitTestVisible = true;
+                }
+            });
+            batch.End();
+        }
+
         LayoutPlayer(PlayerRoot.ActualWidth, PlayerRoot.ActualHeight);
-        if (move && Motion.Enabled)
+
+        if (slideOutLeft)
+        {
+            Stage.UpdateLayout();
+            var sideDest = new System.Numerics.Vector2(SidePane.ActualOffset.X, SidePane.ActualOffset.Y) + SidePane.ActualSize / 2;
+            Motion.SlideFrom(SidePane, sideOrigin - sideDest, 360);
+        }
+        else if (slideLyricsRightControlsIn)
+        {
+            Stage.UpdateLayout();
+            float leftDistance = MathF.Max(320f, Transport.ActualSize.X + 72f);
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(Transport, true);
+            var tv = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(Transport);
+            var compositor = tv.Compositor;
+            var easeIn = compositor.CreateCubicBezierEasingFunction(new(0.16f, 1f), new(0.3f, 1f));
+
+            var inTrans = compositor.CreateVector3KeyFrameAnimation();
+            inTrans.InsertKeyFrame(0f, new System.Numerics.Vector3(-leftDistance, 0f, 0f));
+            inTrans.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, easeIn);
+            inTrans.Duration = TimeSpan.FromMilliseconds(360);
+
+            var inFade = compositor.CreateScalarKeyFrameAnimation();
+            inFade.InsertKeyFrame(0f, 0f);
+            inFade.InsertKeyFrame(1f, 1f, easeIn);
+            inFade.Duration = TimeSpan.FromMilliseconds(280);
+
+            tv.StartAnimation("Translation", inTrans);
+            tv.StartAnimation("Opacity", inFade);
+        }
+        else if (move && Motion.Enabled)
         {
             // Measure once at the destination. Only the compositor moves the transport.
             Stage.UpdateLayout();
@@ -390,7 +591,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         }
         if (lyrics) LyricCanvas.SetOverlayVisible(_visible);
         if (queue) ShowQueue();
-        if (_panes.HasSidePane) Motion.FadeIn(queue ? QueuePaneGrid : LyricsPaneGrid, 285, 16);
+        if (_panes.HasSidePane && !slideOutLeft) Motion.FadeIn(queue ? QueuePaneGrid : LyricsPaneGrid, 285, 16);
     }
 
     private void UpdateVolumeControlEnabled(bool exclusive)

@@ -33,22 +33,23 @@ Check(levels.All(n => n > 0) && Math.Abs(mean - 1.5) < 0.02, "Dither must be bal
 Console.WriteLine("PASS  Stable, color-neutral background dither and balanced brightness");
 
 var pane = new PlayerPaneState();
-Check(pane.LyricsVisible && !pane.QueueVisible, "Initial lyrics");
+Check(pane.Mode == PlayerDisplayMode.Both && pane.LyricsVisible && pane.ControlsVisible && !pane.QueueVisible, "Initial both mode");
 pane.ToggleLyrics();
-Check(!pane.HasSidePane, "Hide lyrics");
+Check(pane.Mode == PlayerDisplayMode.LyricsOnly && pane.LyricsVisible && !pane.ControlsVisible && pane.LyricsOnlyActive, "Cycle to lyrics-only");
 pane.ToggleQueue();
-Check(pane.QueueVisible && !pane.LyricsVisible, "Queue over transport");
+Check(pane.QueueVisible && pane.ControlsVisible && !pane.LyricsVisible && !pane.LyricsOnlyActive, "Queue over lyrics-only shows controls and queue");
 pane.ToggleQueue();
-Check(!pane.HasSidePane, "Close queue back to transport");
+Check(pane.Mode == PlayerDisplayMode.LyricsOnly && pane.LyricsOnlyActive && !pane.QueueVisible, "Close queue restores lyrics-only");
 pane.ToggleLyrics();
-Check(pane.LyricsVisible, "Restore lyrics");
+Check(pane.Mode == PlayerDisplayMode.ControlsOnly && !pane.HasSidePane && pane.ControlsVisible, "Cycle to controls-only");
 pane.ToggleQueue();
+Check(pane.QueueVisible && !pane.LyricsVisible && pane.ControlsVisible, "Queue over controls-only");
 pane.ToggleQueue();
-Check(pane.LyricsVisible, "Close queue back to lyrics");
+Check(!pane.HasSidePane && pane.Mode == PlayerDisplayMode.ControlsOnly, "Close queue back to controls-only");
 pane.ToggleQueue();
 pane.ToggleLyrics();
-Check(pane.LyricsVisible && !pane.QueueVisible, "Show lyrics directly from queue");
-Console.WriteLine("PASS  Lyrics, controls-only and queue transitions");
+Check(pane.Mode == PlayerDisplayMode.Both && pane.LyricsVisible && !pane.QueueVisible, "Lyrics button from queue in controls-only restores both");
+Console.WriteLine("PASS  3-state lyrics (both / lyrics-only / controls-only) and queue transitions");
 
 var lyrics = new ParsedLyrics { Lines = [new() { StartMs = 200 }, new() { StartMs = 1000 }, new() { StartMs = 1800 }] };
 Check(lyrics.FindActiveLineIndex(199) == -1 && lyrics.FindActiveLineIndex(200) == 0 &&

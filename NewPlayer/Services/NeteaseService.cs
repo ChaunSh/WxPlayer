@@ -188,9 +188,11 @@ public sealed class NeteaseService
                 AvatarUrl = profile.AvatarUrl ?? string.Empty,
                 Signature = profile.Signature ?? string.Empty,
                 VipType = profile.VipType,
+                VipLabel = profile.VipType > 0 ? "VIP" : string.Empty,
                 IsAnonymous = res.Value.Account?.AnonymousUser == true
             };
             _ = LoadLikedSongsAsync();
+            if (!CurrentUser.IsAnonymous) _ = EnsureCurrentUserVipLabelAsync(forceRefresh: true);
             AuthStateChanged?.Invoke();
             return !CurrentUser.IsAnonymous;
         }
@@ -210,6 +212,7 @@ public sealed class NeteaseService
         }
         PersistCookies();
         CurrentUser = null;
+        _vipLabelFetched = false;
         LikedSongIds.Clear();
         LikedSongsPlaylistId = null;
         AuthStateChanged?.Invoke();
@@ -455,11 +458,32 @@ public sealed class NeteaseService
         return [];
     }
 
+    private bool _vipLabelFetched;
+
+    public async Task<string> EnsureCurrentUserVipLabelAsync(bool forceRefresh = false)
+    {
+        if (!IsLoggedIn || CurrentUser is null) return string.Empty;
+        if (_vipLabelFetched && !forceRefresh) return CurrentUser.VipLabel;
+        var label = await FetchVipLabelViaEApiAsync(CurrentUser.UserId);
+        if (!string.IsNullOrEmpty(label))
+            CurrentUser.VipLabel = label;
+        else if (CurrentUser.VipType > 0 && string.IsNullOrEmpty(CurrentUser.VipLabel))
+            CurrentUser.VipLabel = "VIP";
+        _vipLabelFetched = true;
+        return CurrentUser.VipLabel;
+    }
+
     public async Task<UserProfileInfo?> GetUserDetailAsync(string userId)
     {
         var res = await _api.RequestAsync(NeteaseApis.UserDetailApi, new UserDetailRequest { UserId = userId });
         if (res.IsSuccess && res.Value?.Profile is { } p)
         {
+            string vipLabel = ResolveVipLabel(p.VipType, res.Value.VipRights);
+            if (IsLoggedIn && userId == CurrentUser?.UserId)
+            {
+                var selfLabel = await EnsureCurrentUserVipLabelAsync(forceRefresh: true);
+                if (!string.IsNullOrEmpty(selfLabel)) vipLabel = selfLabel;
+            }
             return new UserProfileInfo
             {
                 UserId = p.UserId ?? userId,
@@ -467,6 +491,7 @@ public sealed class NeteaseService
                 AvatarUrl = p.AvatarUrl ?? CurrentUser?.AvatarUrl ?? string.Empty,
                 Signature = p.Signature ?? string.Empty,
                 VipType = p.VipType,
+                VipLabel = vipLabel,
                 ListenSongs = res.Value.ListenSongs,
                 IsAnonymous = false
             };
@@ -474,10 +499,42 @@ public sealed class NeteaseService
         return CurrentUser?.UserId == userId ? CurrentUser : null;
     }
 
+    private static string ResolveVipLabel(int vipType, UserVipRightsDto? rights)
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (rights?.Redplus is { } rp && (rp.Rights || rp.VipCode > 0) && (rp.ExpireTime == 0 || rp.ExpireTime > nowMs))
+            return "SVIP";
+        if (rights?.Associator is { } assoc && (assoc.Rights || assoc.VipCode > 0) && (assoc.ExpireTime == 0 || assoc.ExpireTime > nowMs))
+            return "VIP";
+        return vipType > 0 ? "VIP" : string.Empty;
+    }
+
+    private async Task<string> FetchVipLabelViaEApiAsync(string? userId)
+    {
+        try
+        {
+            var res = await _api.RequestAsync(NeteaseApis.UserVipInfoApi, new UserVipInfoRequest { UserId = userId });
+            if (!res.IsSuccess || res.Value?.Data is not { } data) return string.Empty;
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            static bool IsActive(UserVipItemDto? item, long now) =>
+                item is not null && (item.Rights || item.VipCode > 0) && (item.ExpireTime == 0 || item.ExpireTime > now);
+            if (IsActive(data.Redplus, nowMs)) return "SVIP";
+            if (IsActive(data.Associator, nowMs) || IsActive(data.MusicPackage, nowMs)) return "VIP";
+        }
+        catch { }
+        return string.Empty;
+    }
+
     public async Task<(bool Ok, string? Error)> CreatePlaylistAsync(string name, bool isPrivate)
     {
+        var (ok, _, err) = await CreatePlaylistWithIdAsync(name, isPrivate);
+        return (ok, err);
+    }
+
+    public async Task<(bool Ok, string? PlaylistId, string? Error)> CreatePlaylistWithIdAsync(string name, bool isPrivate)
+    {
         if (!IsLoggedIn || string.IsNullOrWhiteSpace(name))
-            return (false, "请先登录并输入歌单名称");
+            return (false, null, "请先登录并输入歌单名称");
         var res = await _api.RequestAsync(NeteaseApis.PlaylistCreateApi, new PlaylistCreateRequest
         {
             Name = name.Trim(),
@@ -486,9 +543,161 @@ public sealed class NeteaseService
         if (res.IsSuccess)
         {
             UserPlaylistsChanged?.Invoke();
+            string? pid = res.Value is { Id: > 0 } ? res.Value.Id.ToString() : null;
+            return (true, pid, null);
+        }
+        return (false, null, res.Error?.Message ?? "创建歌单失败");
+    }
+
+    public async Task<(bool Ok, string? Error)> SetPlaylistPublicAsync(string playlistId)
+    {
+        if (!IsLoggedIn || string.IsNullOrWhiteSpace(playlistId))
+            return (false, "请先登录");
+        var res = await _api.RequestAsync(NeteaseApis.PlaylistPrivacyApi, new PlaylistPrivacyRequest { Id = playlistId });
+        if (res.IsSuccess)
+        {
+            UserPlaylistsChanged?.Invoke();
             return (true, null);
         }
-        return (false, res.Error?.Message ?? "创建歌单失败");
+        return (false, res.Error?.Message ?? "修改歌单公开状态失败");
+    }
+
+    public async Task<(bool Ok, string? Error)> EditPlaylistTracksAsync(string playlistId, IReadOnlyList<string> trackIds, bool isAdd)
+    {
+        if (!IsLoggedIn || string.IsNullOrWhiteSpace(playlistId))
+            return (false, "请先登录");
+        var validIds = trackIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToList();
+        if (validIds.Count == 0)
+            return (false, "没有可操作的有效歌曲");
+
+        const int chunkSize = 100;
+        for (int i = 0; i < validIds.Count; i += chunkSize)
+        {
+            var chunk = validIds.Skip(i).Take(chunkSize).ToList();
+            var res = await _api.RequestAsync(NeteaseApis.PlaylistTracksEditApi, new PlaylistTracksEditRequest
+            {
+                PlaylistId = playlistId,
+                IdList = chunk,
+                IsAdd = isAdd
+            });
+            if (!res.IsSuccess)
+                return (false, res.Error?.Message ?? (isAdd ? "添加到歌单失败" : "从歌单移除失败"));
+        }
+        UserPlaylistsChanged?.Invoke();
+        return (true, null);
+    }
+
+    public async Task<bool> GetAlbumSubscribedAsync(string albumId)
+    {
+        if (!IsLoggedIn || string.IsNullOrWhiteSpace(albumId)) return false;
+        var res = await _api.RequestAsync(NeteaseApis.AlbumDetailDynamicApi, new AlbumDetailDynamicRequest { Id = albumId });
+        return res.IsSuccess && res.Value?.IsSub == true;
+    }
+
+    public async Task<bool> SetAlbumSubscriptionAsync(string albumId, bool subscribe)
+    {
+        if (!IsLoggedIn || string.IsNullOrWhiteSpace(albumId)) return false;
+        var res = await _api.RequestAsync(NeteaseApis.AlbumSubscribeApi, new AlbumSubscribeRequest
+        {
+            Id = albumId,
+            IsSubscribe = subscribe
+        });
+        return res.IsSuccess;
+    }
+
+    public async Task<bool> GetArtistSubscribedAsync(string artistId)
+    {
+        if (!IsLoggedIn || string.IsNullOrWhiteSpace(artistId)) return false;
+        var list = await GetSubscribedArtistsAsync(200);
+        return list.Any(a => a.Id == artistId);
+    }
+
+    public async Task<bool> SetArtistSubscriptionAsync(string artistId, bool subscribe)
+    {
+        if (!IsLoggedIn || string.IsNullOrWhiteSpace(artistId)) return false;
+        if (subscribe)
+        {
+            var res = await _api.RequestAsync(NeteaseApis.ArtistSubscribeApi, new ArtistSubscribeRequest { ArtistId = artistId });
+            return res.IsSuccess;
+        }
+        if (!long.TryParse(artistId, out var numericId)) return false;
+        var unsub = await _api.RequestAsync(NeteaseApis.ArtistUnsubscribeApi, new ArtistUnsubscribeRequest { ArtistIds = [numericId] });
+        return unsub.IsSuccess;
+    }
+
+    public async Task<(HashSet<string> ExistingLevels, string MaxPlayableLevel)> GetSongQualityAvailabilityAsync(string songId)
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "standard" };
+        string maxPlay = "standard";
+        if (string.IsNullOrWhiteSpace(songId)) return (existing, maxPlay);
+
+        var detailTask = _api.RequestAsync(NeteaseApis.SongDetailApi, new SongDetailRequest { Id = songId });
+        var musicDetailTask = FetchMusicQualityDetailAsync(songId);
+        await Task.WhenAll(detailTask, musicDetailTask);
+
+        try
+        {
+            var res = detailTask.Result;
+            var song = res.IsSuccess ? res.Value?.Songs?.FirstOrDefault() : null;
+            var priv = res.IsSuccess ? res.Value?.Privileges?.FirstOrDefault() : null;
+
+            if (song is not null)
+            {
+                if (song.LowQuality is not null) existing.Add("standard");
+                if (song.MediumQuality is not null) existing.Add("higher");
+                if (song.HighQuality is not null) existing.Add("exhigh");
+                if (song.LosslessQuality is not null) existing.Add("lossless");
+                if (song.HiResQuality is not null) existing.Add("hires");
+            }
+
+            if (priv is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(priv.MaxBrLevel))
+                    AddLevelsUpTo(existing, priv.MaxBrLevel);
+                if (!string.IsNullOrWhiteSpace(priv.PlayMaxBrLevel))
+                    AddLevelsUpTo(existing, priv.PlayMaxBrLevel);
+                maxPlay = !string.IsNullOrWhiteSpace(priv.PlayLevel)
+                    ? priv.PlayLevel
+                    : (!string.IsNullOrWhiteSpace(priv.PlayMaxBrLevel) ? priv.PlayMaxBrLevel : (priv.MaxBrLevel ?? "exhigh"));
+            }
+
+            foreach (var lvl in musicDetailTask.Result)
+                existing.Add(lvl);
+        }
+        catch { }
+
+        return (existing, maxPlay);
+    }
+
+    private static void AddLevelsUpTo(HashSet<string> set, string maxLevel)
+    {
+        string[] order = ["standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "sky", "jymaster"];
+        int idx = Array.FindIndex(order, x => string.Equals(x, maxLevel, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) return;
+        // Standard..lossless are cumulative bitrate tiers; hires/jyeffect/sky/jymaster are specific formats.
+        int baseMax = Math.Min(idx, 3);
+        for (int i = 0; i <= baseMax; i++) set.Add(order[i]);
+        set.Add(order[idx]);
+    }
+
+    private async Task<List<string>> FetchMusicQualityDetailAsync(string songId)
+    {
+        var result = new List<string>();
+        try
+        {
+            var res = await _api.RequestAsync(NeteaseApis.SongMusicDetailApi, new SongMusicDetailRequest { SongId = songId });
+            if (!res.IsSuccess || res.Value?.Data is not { } data) return result;
+            if (data.Low is not null) result.Add("standard");
+            if (data.Medium is not null) result.Add("higher");
+            if (data.High is not null) result.Add("exhigh");
+            if (data.Lossless is not null) result.Add("lossless");
+            if (data.HiRes is not null) result.Add("hires");
+            if (data.JyEffect is not null) result.Add("jyeffect");
+            if (data.Sky is not null) result.Add("sky");
+            if (data.JyMaster is not null) result.Add("jymaster");
+        }
+        catch { }
+        return result;
     }
 
     public async Task<bool> SetPlaylistSubscriptionAsync(string id, bool subscribe)
@@ -653,6 +862,63 @@ public sealed class NeteaseService
         return (info, songs, albums);
     }
 
+    public async Task<(List<TrackItem> Songs, bool HasMore, int Total)> GetArtistAllSongsAsync(string artistId, int offset = 0, int limit = 100)
+    {
+        var res = await _api.RequestAsync(NeteaseApis.ArtistSongsApi, new ArtistSongsRequest
+        {
+            ArtistId = artistId,
+            Offset = offset,
+            Limit = limit
+        });
+        if (!res.IsSuccess || res.Value?.Songs is not { Length: > 0 } raw)
+            return ([], false, 0);
+
+        var list = new List<TrackItem>(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            var s = raw[i];
+            var credits = s.Artists?.Where(a => !string.IsNullOrWhiteSpace(a.Name))
+                .Select(a => new ArtistCredit(a.Id ?? "", a.Name!)).ToArray() ?? [];
+            list.Add(new TrackItem
+            {
+                DisplayIndex = offset + i + 1,
+                Id = s.Id ?? string.Empty,
+                Name = s.Name ?? string.Empty,
+                Credits = credits,
+                AlbumName = s.Album?.Name ?? string.Empty,
+                AlbumId = s.Album?.Id ?? string.Empty,
+                CoverUrl = s.Album?.PictureUrl ?? string.Empty,
+                DurationMs = s.Duration,
+                IsVip = s.Privilege?.Fee == 1
+            });
+        }
+        return (list, res.Value.HasMore, res.Value.Total);
+    }
+
+    public async Task<(List<AlbumSummary> Albums, bool HasMore)> GetArtistAlbumsAsync(string artistId, string artistName, int offset = 0, int limit = 30)
+    {
+        var res = await _api.RequestAsync(NeteaseApis.ArtistAlbumsApi, new ArtistAlbumsRequest
+        {
+            ArtistId = artistId,
+            Start = offset,
+            Limit = limit
+        });
+        if (!res.IsSuccess || res.Value?.Albums is not { Length: > 0 } albs)
+            return ([], false);
+
+        var list = albs.Select(a => new AlbumSummary
+        {
+            Id = a.Id ?? string.Empty,
+            Name = a.Name ?? string.Empty,
+            CoverUrl = a.PictureUrl ?? string.Empty,
+            ArtistName = artistName,
+            ArtistId = artistId,
+            PublishTimeMs = a.PublishTime,
+            TrackCount = (int)a.Size
+        }).ToList();
+        return (list, res.Value.HasMore);
+    }
+
     public async Task<string[]> GetSearchSuggestionsAsync(string keyword, CancellationToken ct)
     {
         var response = await _api.RequestAsync(NeteaseApis.SearchSuggestionApi,
@@ -788,6 +1054,10 @@ public sealed class NeteaseService
                     track.Credits = ArtistCredit.FromCloudTags(string.IsNullOrWhiteSpace(track.Artists) ? c.Artist : track.Artists);
                 if (track.Credits.Length == 0) track.Artists = "未知歌手";
                 track.IsCloudTrack = true;
+                bool matched = c.Song is not null &&
+                    ((!string.IsNullOrEmpty(c.Song.Album?.Id) && c.Song.Album.Id != "0") ||
+                     (c.Song.Artists?.Any(a => !string.IsNullOrEmpty(a.Id) && a.Id != "0") == true));
+                track.IsCloudUnmatched = !matched;
                 return track;
             }).ToList());
         }

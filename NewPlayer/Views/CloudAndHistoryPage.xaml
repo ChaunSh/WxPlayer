@@ -112,30 +112,7 @@
 
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="models:TrackItem">
-                        <Grid Padding="0,0,6,0" ColumnSpacing="4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <controls:TrackRow Track="{x:Bind}" />
-                            <Button Grid.Column="1" Click="DownloadTrackBtn_Click" Tag="{x:Bind}"
-                                    Width="32" Height="32" CornerRadius="16" Padding="0"
-                                    Background="Transparent" BorderThickness="0"
-                                    ToolTipService.ToolTip="下载歌曲">
-                                <FontIcon Glyph="&#xE896;" FontSize="14" Foreground="{ThemeResource SubtleTextBrush}" />
-                            </Button>
-
-                            <Button Grid.Column="2" Click="DeleteCloudTrackBtn_Click" Tag="{x:Bind}"
-                                    Visibility="{x:Bind IsCloudTrack}"
-                                    Width="32" Height="32" CornerRadius="16" Padding="0"
-                                    Background="Transparent" BorderThickness="0"
-                                    ToolTipService.ToolTip="从云盘删除">
-                                <FontIcon FontFamily="{StaticResource FluentIcons}"
-                                          Glyph="{StaticResource FluentFontIconDelete}"
-                                          FontSize="14" Foreground="{ThemeResource SubtleTextBrush}" />
-                            </Button>
-                        </Grid>
+                        <controls:TrackRow Track="{x:Bind}" ShowQuickActions="True" />
                     </DataTemplate>
                 </ListView.ItemTemplate>
 

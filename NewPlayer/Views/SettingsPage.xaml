@@ -13,10 +13,11 @@
 
         <!-- WinUI 3 Tabbed Settings Navigation -->
         <SelectorBar x:Name="SettingsTabs" Grid.Row="1" SelectionChanged="SettingsTabs_SelectionChanged" Margin="36,0,36,12">
-            <SelectorBarItem x:Name="TabGeneral" Text="常规与音频" IsSelected="True" />
+            <SelectorBarItem x:Name="TabGeneral" Text="外观与常规" IsSelected="True" />
+            <SelectorBarItem x:Name="TabAudio" Text="音频与播放" />
             <SelectorBarItem x:Name="TabDownload" Text="下载设置" />
             <SelectorBarItem x:Name="TabLyricCommon" Text="桌面歌词 · 常规" />
-            <SelectorBarItem x:Name="TabLyricStyle" Text="桌面歌词 · 样式与字体" />
+            <SelectorBarItem x:Name="TabLyricStyle" Text="桌面歌词 · 样式" />
             <SelectorBarItem x:Name="TabNetwork" Text="网络与风控" />
         </SelectorBar>
 
@@ -27,7 +28,7 @@
                       Padding="48,0,48,110">
             <Grid HorizontalAlignment="Stretch">
 
-                <!-- TAB 1: 常规与音频 -->
+                <!-- TAB 1: 外观与常规 -->
                 <StackPanel x:Name="PanelGeneral" Spacing="8" Visibility="Visible">
                     <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
                         <Grid ColumnSpacing="20">
@@ -67,89 +68,6 @@
                             <VariableSizedWrapGrid x:Name="AccentOptions" Grid.Row="1" Grid.ColumnSpan="2"
                                                    Orientation="Horizontal" ItemWidth="38" ItemHeight="36" />
                         </Grid>
-                    </Border>
-
-                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
-                        <Grid ColumnSpacing="20">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="首选播放音质" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="高音质不可用时自动回落至可用音质，全中文展示" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ComboBox x:Name="QualityCombo" Grid.Column="1" VerticalAlignment="Center" Width="180" SelectionChanged="GeneralSetting_Changed">
-                                <ComboBoxItem Content="标准音质" Tag="standard" />
-                                <ComboBoxItem Content="较高音质" Tag="higher" />
-                                <ComboBoxItem Content="极高音质" Tag="exhigh" />
-                                <ComboBoxItem Content="无损音质" Tag="lossless" />
-                                <ComboBoxItem Content="Hi-Res 无损" Tag="hires" />
-                                <ComboBoxItem Content="高清环绕声" Tag="jyeffect" />
-                                <ComboBoxItem Content="沉浸环绕声" Tag="sky" />
-                                <ComboBoxItem Content="超清母带" Tag="jymaster" />
-                            </ComboBox>
-                        </Grid>
-                    </Border>
-
-                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
-                        <Grid ColumnSpacing="20">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="音频输出设备" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="实时切换播放输出声卡，无需重启" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ComboBox x:Name="AudioDeviceCombo" Grid.Column="1" VerticalAlignment="Center" Width="260" SelectionChanged="AudioDeviceCombo_SelectionChanged" />
-                        </Grid>
-                    </Border>
-
-                    <!-- Playback Buffering & Next-Track Preload -->
-                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
-                        <StackPanel Spacing="12">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
-                                <StackPanel Spacing="2" VerticalAlignment="Center">
-                                    <TextBlock Text="播放缓冲时间（秒）" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="弱网环境下起播前先缓冲音频以减少卡顿，设为 0 则立即播放（已预加载歌曲无需等待）"
-                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                                <NumberBox x:Name="AudioBufferSecondsBox" Grid.Column="1" Width="136" Minimum="0" Maximum="15"
-                                           SmallChange="1" LargeChange="3" SpinButtonPlacementMode="Inline"
-                                           AutomationProperties.Name="播放缓冲时间（秒）" ValueChanged="AudioBufferSeconds_ValueChanged" />
-                            </Grid>
-                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
-                                <StackPanel Spacing="2" VerticalAlignment="Center">
-                                    <TextBlock Text="预加载下一首歌曲" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="播放时后台预加载下一首的音频、封面与歌词，切歌更流畅"
-                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                                <ToggleSwitch x:Name="SwPreloadNext" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
-                                              Toggled="PreloadNextToggle_Toggled" />
-                            </Grid>
-                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
-                                <StackPanel Spacing="2" VerticalAlignment="Center">
-                                    <TextBlock Text="音频响度均衡" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="自动平衡不同歌曲之间的音量响度差异（目标 -14 dBFS 并带峰值限幅防削波，与音频直通互斥）"
-                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                                <ToggleSwitch x:Name="SwLoudnessNorm" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
-                                              Toggled="AudioProcessingToggle_Toggled" />
-                            </Grid>
-                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
-                                <StackPanel Spacing="2" VerticalAlignment="Center">
-                                    <TextBlock Text="音频直通（WASAPI 独占）" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="绕过 Windows 系统混音器直通声卡硬件输出，与响度均衡互斥以保证源码直出（不支持时自动回退）"
-                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                                <ToggleSwitch x:Name="SwExclusiveAudio" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
-                                              Toggled="AudioProcessingToggle_Toggled" />
-                            </Grid>
-                        </StackPanel>
                     </Border>
 
                     <!-- Fullscreen Lyric Size (Auto / Relative Percentage) -->
@@ -196,16 +114,20 @@
                                 <ToggleSwitch x:Name="HdrLyricsToggle" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
                                               Toggled="HdrLyricsToggle_Toggled" />
                             </Grid>
-                            <Grid x:Name="HdrNitsRow" ColumnDefinitions="*,Auto" ColumnSpacing="20" Visibility="Collapsed">
-                                <StackPanel Spacing="2" VerticalAlignment="Center">
-                                    <TextBlock Text="目标亮度（尼特）" FontSize="14" />
-                                    <TextBlock Text="可设为 100 至 2000。亮度受系统白点和屏幕峰值限制。"
-                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                                <NumberBox x:Name="HdrNits" Grid.Column="1" Width="148" Minimum="100" Maximum="2000"
-                                           SmallChange="25" LargeChange="100" SpinButtonPlacementMode="Inline"
-                                           AutomationProperties.Name="HDR 歌词目标亮度（尼特）" ValueChanged="HdrNits_ValueChanged" />
-                            </Grid>
+                            <StackPanel x:Name="HdrNitsRow" Spacing="6" Visibility="Collapsed">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="目标亮度（尼特）" FontSize="14" />
+                                        <TextBlock Text="可设为 100 至 2000 尼特。实际亮度受系统白点和屏幕峰值限制。"
+                                                   FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="HdrNitsText" Grid.Column="1" Text="400 尼特" FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="HdrNitsSlider" Minimum="100" Maximum="2000" StepFrequency="25" TickFrequency="200"
+                                        Value="400" AutomationProperties.Name="HDR 歌词目标亮度（尼特）"
+                                        ValueChanged="HdrNitsSlider_ValueChanged" />
+                            </StackPanel>
                             <Grid x:Name="HdrPreviewRow" Visibility="Collapsed" ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                 <TextBlock x:Name="HdrStatus" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"
                                            Foreground="{ThemeResource SubtleTextBrush}" AutomationProperties.LiveSetting="Polite" />
@@ -263,6 +185,126 @@
                                     <TextBlock x:Name="CacheSizeText" Text="计算中..." FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="清理缓存" VerticalAlignment="Center" Click="ClearCacheBtn_Click" />
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnSpacing="20">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="释放应用内存" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="MemoryUsageText" Text="计算中..." FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button Content="刷新" Click="RefreshMemoryBtn_Click" />
+                                    <Button Content="释放内存" Click="ReleaseMemoryBtn_Click" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- TAB 2: 音频与播放 -->
+                <StackPanel x:Name="PanelAudio" Spacing="8" Visibility="Collapsed">
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
+                        <Grid ColumnSpacing="20">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="首选播放音质" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="高音质不可用时自动回落至可用音质，全中文展示" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="QualityCombo" Grid.Column="1" VerticalAlignment="Center" Width="180" SelectionChanged="GeneralSetting_Changed">
+                                <ComboBoxItem Content="标准音质" Tag="standard" />
+                                <ComboBoxItem Content="较高音质" Tag="higher" />
+                                <ComboBoxItem Content="极高音质" Tag="exhigh" />
+                                <ComboBoxItem Content="无损音质" Tag="lossless" />
+                                <ComboBoxItem Content="Hi-Res 无损" Tag="hires" />
+                                <ComboBoxItem Content="高清环绕声" Tag="jyeffect" />
+                                <ComboBoxItem Content="沉浸环绕声" Tag="sky" />
+                                <ComboBoxItem Content="超清母带" Tag="jymaster" />
+                            </ComboBox>
+                        </Grid>
+                    </Border>
+
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
+                        <Grid ColumnSpacing="20">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="音频输出设备" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="实时切换播放输出声卡，无需重启" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="AudioDeviceCombo" Grid.Column="1" VerticalAlignment="Center" Width="260" SelectionChanged="AudioDeviceCombo_SelectionChanged" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Playback Buffering, Preload & VIP Skip -->
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
+                        <StackPanel Spacing="12">
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="播放缓冲时间（秒）" FontSize="14" FontWeight="SemiBold" />
+                                        <TextBlock Text="弱网环境下起播前先缓冲音频以减少卡顿，设为 0 则立即播放（已预加载歌曲无需等待）"
+                                                   FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="AudioBufferText" Grid.Column="1" Text="3 秒" FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="AudioBufferSlider" Minimum="0" Maximum="10" StepFrequency="1" TickFrequency="1"
+                                        Value="3" AutomationProperties.Name="播放缓冲时间（秒）"
+                                        ValueChanged="AudioBufferSlider_ValueChanged" />
+                            </StackPanel>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="预加载下一首歌曲" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="播放时后台预加载下一首的音频、封面与歌词，切歌更流畅"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwPreloadNext" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="PreloadNextToggle_Toggled" />
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="自动跳过 VIP 歌曲" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="自动顺播到 VIP 歌曲时自动跳过并同步调整预加载目标；手动点击播放仍正常尝试播放"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwSkipVip" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="SkipVipToggle_Toggled" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Audio Processing & Exclusive Output -->
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="音频响度均衡" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="自动平衡不同歌曲之间的音量响度差异（目标 -14 dBFS 并带峰值限幅防削波，与音频直通互斥）"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwLoudnessNorm" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="AudioProcessingToggle_Toggled" />
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="音频直通（WASAPI 独占）" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="绕过 Windows 系统混音器直通声卡硬件输出，与响度均衡互斥以保证源码直出（不支持时自动回退）"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwExclusiveAudio" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="AudioProcessingToggle_Toggled" />
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -412,7 +454,7 @@
                         </Grid>
                     </Border>
 
-                    <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False">
+                    <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="True">
                         <Expander.Header>
                             <Grid ColumnSpacing="20" Padding="0,8">
                                 <Grid.ColumnDefinitions>
@@ -421,12 +463,15 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="锁定歌词（鼠标穿透）" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="锁定后鼠标穿透至下层应用，按 Ctrl+Alt+L 或右键托盘图标解锁" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="锁定后鼠标穿透至下层应用，按 Ctrl+Alt+L、右键托盘或双击歌词区域解锁" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <ToggleSwitch x:Name="DlLocked" Grid.Column="1" MinWidth="0" OnContent="已锁定" OffContent="未锁定" Toggled="DesktopLyric_Changed" />
                             </Grid>
                         </Expander.Header>
-                        <CheckBox x:Name="DlKeepLocked" Content="记住锁定设置（下次启动时保持上次的锁定状态）" Click="DesktopLyric_Changed" />
+                        <StackPanel Spacing="6">
+                            <CheckBox x:Name="DlKeepLocked" Content="记住锁定设置（下次启动时保持上次的锁定状态）" Click="DesktopLyric_Changed" />
+                            <CheckBox x:Name="DlDoubleClickUnlock" Content="锁定后双击歌词区域立即解锁" Click="DesktopLyric_Changed" />
+                        </StackPanel>
                     </Expander>
 
                     <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
@@ -507,6 +552,18 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="出现全屏游戏/视频窗口时自动隐藏" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <ToggleSwitch x:Name="DlHideFullscreen" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关" Toggled="DesktopLyric_Changed" />
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnSpacing="20">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="截屏/录屏时不捕获桌面歌词" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="开启后使用系统级防捕获标志，截图和录屏软件将看不到桌面歌词窗口" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="DlExcludeCapture" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关" Toggled="DesktopLyric_Changed" />
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -686,16 +743,79 @@
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
-                                <TextBox x:Name="DlColorLyric" Grid.Row="0" Grid.Column="0" Header="歌词文字色 (#AARRGGBB)" />
-                                <TextBox x:Name="DlColorLyricStroke" Grid.Row="0" Grid.Column="1" Header="歌词描边色" />
-                                <TextBox x:Name="DlColorKaraoke" Grid.Row="0" Grid.Column="2" Header="卡拉OK高亮色" />
-                                <TextBox x:Name="DlColorKaraokeStroke" Grid.Row="1" Grid.Column="0" Header="卡拉OK描边色" />
-                                <TextBox x:Name="DlColorBg" Grid.Row="1" Grid.Column="1" Header="背景板颜色" />
-                                <TextBox x:Name="DlColorBorder" Grid.Row="1" Grid.Column="2" Header="窗口边框色" />
-                                <Button Grid.Row="2" Grid.Column="2" Content="应用自定义 6 色" Style="{StaticResource TealPillButtonStyle}"
-                                        HorizontalAlignment="Right" Click="ApplyCustomColorsBtn_Click" />
+
+                                <Button x:Name="BtnColorLyric" Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,10" Tag="LyricColor" Click="CustomColorPickerBtn_Click">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <Border Width="28" Height="28" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
+                                            <Border x:Name="SwatchLyric" CornerRadius="5" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock Text="歌词文字色" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HexLyric" FontSize="11" Foreground="{ThemeResource SubtleTextBrush}" FontFamily="Cascadia Mono, Consolas" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="BtnColorLyricStroke" Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,10" Tag="LyricStrokeColor" Click="CustomColorPickerBtn_Click">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <Border Width="28" Height="28" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
+                                            <Border x:Name="SwatchLyricStroke" CornerRadius="5" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock Text="歌词描边色" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HexLyricStroke" FontSize="11" Foreground="{ThemeResource SubtleTextBrush}" FontFamily="Cascadia Mono, Consolas" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="BtnColorKaraoke" Grid.Row="0" Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,10" Tag="KaraokeColor" Click="CustomColorPickerBtn_Click">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <Border Width="28" Height="28" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
+                                            <Border x:Name="SwatchKaraoke" CornerRadius="5" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock Text="卡拉OK高亮色" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HexKaraoke" FontSize="11" Foreground="{ThemeResource SubtleTextBrush}" FontFamily="Cascadia Mono, Consolas" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="BtnColorKaraokeStroke" Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,10" Tag="KaraokeStrokeColor" Click="CustomColorPickerBtn_Click">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <Border Width="28" Height="28" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
+                                            <Border x:Name="SwatchKaraokeStroke" CornerRadius="5" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock Text="卡拉OK描边色" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HexKaraokeStroke" FontSize="11" Foreground="{ThemeResource SubtleTextBrush}" FontFamily="Cascadia Mono, Consolas" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="BtnColorBg" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,10" Tag="BackgroundColor" Click="CustomColorPickerBtn_Click">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <Border Width="28" Height="28" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
+                                            <Border x:Name="SwatchBg" CornerRadius="5" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock Text="背景板颜色" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HexBg" FontSize="11" Foreground="{ThemeResource SubtleTextBrush}" FontFamily="Cascadia Mono, Consolas" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+
+                                <Button x:Name="BtnColorBorder" Grid.Row="1" Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,10" Tag="BorderColor" Click="CustomColorPickerBtn_Click">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <Border Width="28" Height="28" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
+                                            <Border x:Name="SwatchBorder" CornerRadius="5" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock Text="窗口边框色" FontSize="13" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="HexBorder" FontSize="11" Foreground="{ThemeResource SubtleTextBrush}" FontFamily="Cascadia Mono, Consolas" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
                             </Grid>
                         </Grid>
                     </Expander>

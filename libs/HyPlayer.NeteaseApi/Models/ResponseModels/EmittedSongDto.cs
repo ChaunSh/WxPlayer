@@ -14,6 +14,11 @@ public class EmittedSongDto
     [JsonPropertyName("fee")] public int Fee { get; set; }
     [JsonPropertyName("cd")] public string? CdName { get; set; }
     [JsonPropertyName("no")] public int TrackNumber { get; set; }
+    [JsonPropertyName("l")] public object? LowQuality { get; set; }
+    [JsonPropertyName("m")] public object? MediumQuality { get; set; }
+    [JsonPropertyName("h")] public object? HighQuality { get; set; }
+    [JsonPropertyName("sq")] public object? LosslessQuality { get; set; }
+    [JsonPropertyName("hr")] public object? HiResQuality { get; set; }
     [JsonPropertyName("al")] public AlbumDto? Album { get; set; }
     [JsonPropertyName("ar")] public ArtistDto[]? Artists { get; set; }
 }

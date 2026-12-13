@@ -1,9 +1,13 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
+using NewPlayer.Controls;
 using NewPlayer.Models;
 using NewPlayer.Services;
 using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI.Core;
 using WinRT.Interop;
 
 namespace NewPlayer.Views;
@@ -11,6 +15,7 @@ namespace NewPlayer.Views;
 public sealed partial class CloudAndHistoryPage : Page
 {
     private string _mode = "cloud";
+    private string? _focusTrackId;
     private int _loadVersion;
     private bool _cloudDirty;
     private List<TrackItem> _tracks = [];
@@ -18,6 +23,11 @@ public sealed partial class CloudAndHistoryPage : Page
     public CloudAndHistoryPage()
     {
         InitializeComponent();
+        var sel = TrackSelectionController.GetOrCreate(TracksListView);
+        sel.OnCloudTrackDelete = DeleteCloudTrackAsync;
+        sel.SourceProvider = () => _mode == "cloud"
+            ? new PlaybackSourceInfo { Kind = "cloud", Title = "音乐云盘" }
+            : null;
         Loaded += (_, _) =>
         {
             if (_mode != "cloud") return;
@@ -39,7 +49,16 @@ public sealed partial class CloudAndHistoryPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        _mode = e.Parameter as string ?? "cloud";
+        if (e.Parameter is DetailNavigationArgs dArgs)
+        {
+            _mode = dArgs.Kind == "cloud" ? "cloud" : "history";
+            _focusTrackId = dArgs.FocusTrackId;
+        }
+        else
+        {
+            _mode = e.Parameter as string ?? "cloud";
+            _focusTrackId = null;
+        }
         CloudTabsHost.Visibility = _mode == "cloud" ? Visibility.Visible : Visibility.Collapsed;
         _ = LoadAsync();
     }
@@ -82,6 +101,16 @@ public sealed partial class CloudAndHistoryPage : Page
 
             TracksListView.ItemsSource = _tracks;
             EmptyHintText.Visibility = _tracks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (!string.IsNullOrWhiteSpace(_focusTrackId))
+            {
+                var target = _tracks.FirstOrDefault(t => t.Id == _focusTrackId);
+                _focusTrackId = null;
+                if (target is not null)
+                {
+                    TracksListView.UpdateLayout();
+                    TracksListView.ScrollIntoView(target, ScrollIntoViewAlignment.Leading);
+                }
+            }
         }
         finally
         {
@@ -150,19 +179,9 @@ public sealed partial class CloudAndHistoryPage : Page
 
     private void ClearUploads_Click(object sender, RoutedEventArgs e) => AppServices.Uploads.ClearFinished();
 
-    private async void DownloadTrackBtn_Click(object sender, RoutedEventArgs e)
+    private async Task DeleteCloudTrackAsync(TrackItem track)
     {
-        if (sender is Button { Tag: TrackItem track })
-        {
-            App.MainWindowInstance?.ShowToast($"正在下载《{track.Name}》...");
-            var (ok, msg) = await AppServices.Download.DownloadTrackAsync(track);
-            App.MainWindowInstance?.ShowToast(msg, ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
-        }
-    }
-
-    private async void DeleteCloudTrackBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (_mode != "cloud" || sender is not Button { Tag: TrackItem track }) return;
+        if (_mode != "cloud") return;
         var dlg = new ContentDialog
         {
             Title = "从云盘删除",
@@ -185,7 +204,17 @@ public sealed partial class CloudAndHistoryPage : Page
     private void PlayAllBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_tracks.Count > 0)
+        {
+            TagSource(_tracks);
             _ = AppServices.Playback.PlayQueueAsync(_tracks, 0);
+        }
+    }
+
+    private void TagSource(IList<TrackItem> list)
+    {
+        if (_mode != "cloud") return;
+        var src = new PlaybackSourceInfo { Kind = "cloud", Title = "音乐云盘" };
+        foreach (var t in list) t.Source = src;
     }
 
     private void ClearHistoryBtn_Click(object sender, RoutedEventArgs e)
@@ -198,10 +227,20 @@ public sealed partial class CloudAndHistoryPage : Page
 
     private void TracksListView_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is TrackItem track)
+        if (e.ClickedItem is not TrackItem track) return;
+        var sel = TrackSelectionController.TryGet(TracksListView);
+        if (sel is { IsSelecting: true })
         {
-            int idx = _tracks.FindIndex(t => t.Id == track.Id);
-            if (idx >= 0) _ = AppServices.Playback.PlayQueueAsync(_tracks, idx);
+            bool shift = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+            bool ctrl = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+            sel.HandleClick(track, _tracks, shift, ctrl);
+            return;
+        }
+        int idx = _tracks.FindIndex(t => t.Id == track.Id);
+        if (idx >= 0)
+        {
+            TagSource(_tracks);
+            _ = AppServices.Playback.PlayQueueAsync(_tracks, idx);
         }
     }
 }

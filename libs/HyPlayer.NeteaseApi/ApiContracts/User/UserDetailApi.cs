@@ -52,8 +52,22 @@ namespace HyPlayer.NeteaseApi.ApiContracts.User
         [JsonPropertyName("level")] public int Level { get; set; }
         [JsonPropertyName("listenSongs")] public long ListenSongs { get; set; }
         [JsonPropertyName("profile")] public UserInfoDto? Profile { get; set; }
+        [JsonPropertyName("vipRights")] public UserVipRightsDto? VipRights { get; set; }
         [JsonPropertyName("createTime")] public long CreateTime { get; set; }
         [JsonPropertyName("createDays")] public int CreateDays { get; set; }
+    }
+
+    public class UserVipRightsDto
+    {
+        [JsonPropertyName("associator")] public UserVipItemDto? Associator { get; set; }
+        [JsonPropertyName("redplus")] public UserVipItemDto? Redplus { get; set; }
+    }
+
+    public class UserVipItemDto
+    {
+        [JsonPropertyName("vipCode")] public int VipCode { get; set; }
+        [JsonPropertyName("rights")] public bool Rights { get; set; }
+        [JsonPropertyName("expireTime")] public long ExpireTime { get; set; }
     }
 
     public class UserDetailActualRequest : EApiActualRequestBase

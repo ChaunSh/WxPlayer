@@ -111,6 +111,12 @@
                                         <MenuFlyoutItem Text="随机播放" Click="ShufflePlayBtn_Click">
                                             <MenuFlyoutItem.Icon><SymbolIcon Symbol="Shuffle" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
+                                        <MenuFlyoutItem Text="全部加入 / 新建歌单…" Click="AddAllToPlaylistBtn_Click">
+                                            <MenuFlyoutItem.Icon><SymbolIcon Symbol="Add" /></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutItem x:Name="MakePublicMenuItem" Text="将私密歌单设为公开" Click="MakePublicBtn_Click" Visibility="Collapsed">
+                                            <MenuFlyoutItem.Icon><SymbolIcon Symbol="Globe" /></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
                                         <MenuFlyoutItem Text="下载列表全部歌曲" Click="DownloadAllBtn_Click">
                                             <MenuFlyoutItem.Icon><SymbolIcon Symbol="Download" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
@@ -121,6 +127,21 @@
                                         </MenuFlyoutItem>
                                     </MenuFlyout>
                                 </Button.Flyout>
+                            </Button>
+
+                            <Button x:Name="AlbumSubscribeBtn" Height="36" Padding="10,0" Click="AlbumSubscribeBtn_Click" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon x:Name="AlbumSubscribeIcon" FontFamily="{StaticResource FluentIcons}" FontSize="15" />
+                                    <TextBlock x:Name="AlbumSubscribeLabel" Text="收藏专辑" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="MakePublicBtn" Height="36" Padding="10,0" Click="MakePublicBtn_Click" Visibility="Collapsed"
+                                    ToolTipService.ToolTip="将当前私密歌单改为公开歌单">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <SymbolIcon Symbol="Globe" />
+                                    <TextBlock Text="设为公开" />
+                                </StackPanel>
                             </Button>
 
                             <ProgressRing x:Name="LoadingRing" IsActive="True" Width="20" Height="20" VerticalAlignment="Center" Margin="6,0,0,0" />
@@ -160,8 +181,8 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="筛选" VerticalAlignment="Center" Foreground="{ThemeResource SubtleTextBrush}" />
-                            <AutoSuggestBox x:Name="FilterBox" Grid.Column="1" PlaceholderText="在列表中搜索"
-                                            QueryIcon="Find" TextChanged="FilterBox_TextChanged" />
+                            <AutoSuggestBox x:Name="FilterBox" Grid.Column="1" PlaceholderText="输入关键词后按回车或点击搜索"
+                                            QueryIcon="Find" QuerySubmitted="FilterBox_QuerySubmitted" />
                         </Grid>
 
                         <Button Grid.Column="2" Content="重置" Click="ResetSortFilterBtn_Click" Height="32" />

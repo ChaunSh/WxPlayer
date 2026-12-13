@@ -1,3 +1,4 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -10,6 +11,8 @@ using Microsoft.UI.Xaml.Navigation;
 using NewPlayer.Models;
 using NewPlayer.Services;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace NewPlayer.Views;
 
@@ -21,13 +24,21 @@ public sealed partial class PlaylistDetailPage : Page
     private List<TrackItem> _displayedTracks = [];
 
     private PlaylistSummary? _playlist;
+    private bool _albumSubscribed;
     private ScrollViewer? _scroll;
     private bool _sticky, _descriptionExpanded;
+    private double _lastScrollOffset;
     private readonly DispatcherTimer _filterTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
 
     public PlaylistDetailPage()
     {
         InitializeComponent();
+        var sel = TrackSelectionController.GetOrCreate(TracksListView);
+        sel.SourceProvider = BuildPlaybackSource;
+        sel.OnTracksRemoved = async () =>
+        {
+            if (_args is { } args) await LoadDetailAsync(args);
+        };
         _filterTimer.Tick += (_, _) => ApplySortAndFilter();
         Loaded += (_, _) =>
         {
@@ -135,7 +146,20 @@ public sealed partial class PlaylistDetailPage : Page
     private void Scroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs args)
     {
         if (_scroll is null) return;
-        bool show = _scroll.VerticalOffset > HeaderCard.ActualHeight + 16;
+        double offset = _scroll.VerticalOffset;
+        double delta = offset - _lastScrollOffset;
+        _lastScrollOffset = offset;
+
+        bool show;
+        if (offset <= HeaderCard.ActualHeight + 16)
+            show = false;
+        else if (delta > 2)
+            show = true;
+        else if (delta < -2)
+            show = false;
+        else
+            return;
+
         if (show == _sticky) return;
         _sticky = show;
         StickyHeader.IsHitTestVisible = show;
@@ -199,7 +223,12 @@ public sealed partial class PlaylistDetailPage : Page
     {
         if (_playlist is null || _displayedTracks.Count == 0) return;
         var songs = await AppServices.Netease.GetIntelligencePlaylistAsync(_playlist.Id, _displayedTracks[0].Id);
-        if (songs.Count > 0) await AppServices.Playback.PlayQueueAsync(songs);
+        if (songs.Count > 0)
+        {
+            var intelSrc = new PlaybackSourceInfo { Kind = "intelligence", Title = "心动模式" };
+            foreach (var s in songs) s.Source = intelSrc;
+            await AppServices.Playback.PlayQueueAsync(songs);
+        }
         else App.MainWindowInstance?.ShowToast("暂时无法开启心动模式。", InfoBarSeverity.Warning);
     }
 
@@ -256,9 +285,20 @@ public sealed partial class PlaylistDetailPage : Page
         {
             if (args.Kind == "album")
             {
-                var (info, tracks) = await AppServices.Netease.GetAlbumDetailAsync(args.Id, cts.Token);
+                var detailTask = AppServices.Netease.GetAlbumDetailAsync(args.Id, cts.Token);
+                var subTask = AppServices.Netease.GetAlbumSubscribedAsync(args.Id);
+                await Task.WhenAll(detailTask, subTask);
                 if (cts.IsCancellationRequested) return;
+                var (info, tracks) = detailTask.Result;
                 _allTracks = tracks;
+                _playlist = null;
+                SubscribeBtn.Visibility = Visibility.Collapsed;
+                MakePublicBtn.Visibility = Visibility.Collapsed;
+                MakePublicMenuItem.Visibility = Visibility.Collapsed;
+                AlbumSubscribeBtn.Visibility = Visibility.Visible;
+                _albumSubscribed = subTask.Result;
+                UpdateAlbumSubscribeButton();
+                TrackSelectionController.GetOrCreate(TracksListView).OwnedPlaylistId = null;
                 if (info is not null)
                 {
                     TitleText.Text = info.Name;
@@ -275,6 +315,12 @@ public sealed partial class PlaylistDetailPage : Page
                 var tracks = await AppServices.Netease.GetDailyRecommendSongsAsync(cts.Token);
                 if (cts.IsCancellationRequested) return;
                 _allTracks = tracks;
+                _playlist = null;
+                SubscribeBtn.Visibility = Visibility.Collapsed;
+                AlbumSubscribeBtn.Visibility = Visibility.Collapsed;
+                MakePublicBtn.Visibility = Visibility.Collapsed;
+                MakePublicMenuItem.Visibility = Visibility.Collapsed;
+                TrackSelectionController.GetOrCreate(TracksListView).OwnedPlaylistId = null;
                 TitleText.Text = "每日歌曲推荐";
                 DescriptionText.Text = "网易云音乐 · 个性推荐";
                 MetaText.Text = $"根据你的音乐口味生成 · 共 {_allTracks.Count} 首歌曲";
@@ -284,6 +330,7 @@ public sealed partial class PlaylistDetailPage : Page
                 var (info, tracks) = await AppServices.Netease.GetPlaylistDetailAsync(args.Id, cts.Token);
                 if (cts.IsCancellationRequested) return;
                 _allTracks = tracks;
+                AlbumSubscribeBtn.Visibility = Visibility.Collapsed;
                 if (info is not null)
                 {
                     TitleText.Text = info.Name;
@@ -292,12 +339,18 @@ public sealed partial class PlaylistDetailPage : Page
                     CreatorButton.Visibility = info.CreatorName.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                     CreatorButton.IsEnabled = info.CreatorId.Length > 0;
                     bool own = info.CreatorId == AppServices.Netease.CurrentUser?.UserId;
+                    info.IsOwned = own;
+                    TrackSelectionController.GetOrCreate(TracksListView).OwnedPlaylistId = own ? info.Id : null;
                     SubscribeBtn.Visibility = own ? Visibility.Collapsed : Visibility.Visible;
                     UpdateSubscriptionButton(info.Subscribed);
+                    bool canMakePublic = own && info.IsPrivate && info.Id != AppServices.Netease.LikedSongsPlaylistId;
+                    MakePublicBtn.Visibility = canMakePublic ? Visibility.Visible : Visibility.Collapsed;
+                    MakePublicMenuItem.Visibility = canMakePublic ? Visibility.Visible : Visibility.Collapsed;
                     HeartModeBtn.Visibility = info.Id == AppServices.Netease.LikedSongsPlaylistId ? Visibility.Visible : Visibility.Collapsed;
                     var updated = info.UpdateTime > 0 && info.UpdateTime < 253402300800000
                         ? $"{DateTimeOffset.FromUnixTimeMilliseconds(info.UpdateTime).ToLocalTime():yyyy-MM-dd} 更新" : null;
                     MetaText.Text = string.Join(" · ", new[] { $"{tracks.Count} 首歌曲",
+                        info.IsPrivate ? "私密歌单" : null,
                         info.PlayCount > 0 ? $"{info.PlayCountText} 次播放" : null, info.UpdateFrequency ?? updated }
                         .Where(text => !string.IsNullOrWhiteSpace(text)));
                     DescriptionText.Text = info.Description;
@@ -309,7 +362,20 @@ public sealed partial class PlaylistDetailPage : Page
 
             ResetDescription();
             ApplySortAndFilter();
-            RestorePosition();
+            if (!string.IsNullOrWhiteSpace(args.FocusTrackId))
+            {
+                var target = _displayedTracks.FirstOrDefault(t => t.Id == args.FocusTrackId);
+                args.FocusTrackId = null;
+                if (target is not null)
+                {
+                    TracksListView.UpdateLayout();
+                    TracksListView.ScrollIntoView(target, ScrollIntoViewAlignment.Leading);
+                }
+            }
+            else
+            {
+                RestorePosition();
+            }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex)
@@ -403,11 +469,11 @@ public sealed partial class PlaylistDetailPage : Page
         ApplySortAndFilter();
     }
 
-    private void FilterBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    private void FilterBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
-        if (!IsLoaded || args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+        if (!IsLoaded) return;
         _filterTimer.Stop();
-        _filterTimer.Start();
+        ApplySortAndFilter();
     }
 
     private void ResetSortFilterBtn_Click(object sender, RoutedEventArgs e)
@@ -417,15 +483,108 @@ public sealed partial class PlaylistDetailPage : Page
         ApplySortAndFilter();
     }
 
+    private PlaybackSourceInfo? BuildPlaybackSource()
+    {
+        if (_args is null) return null;
+        return new PlaybackSourceInfo
+        {
+            Kind = _args.Kind,
+            Id = _args.Id,
+            Title = TitleText?.Text ?? _args.Title,
+            CoverUrl = _args.CoverUrl,
+            Subtitle = _args.Subtitle
+        };
+    }
+
+    private void TagSource(IList<TrackItem> list)
+    {
+        var src = BuildPlaybackSource();
+        if (src is null) return;
+        foreach (var t in list) t.Source = src;
+    }
+
+    private void UpdateAlbumSubscribeButton()
+    {
+        AlbumSubscribeIcon.Glyph = (string)Application.Current.Resources[_albumSubscribed ? "FluentFontIconCheck" : "FluentFontIconAdd"];
+        AlbumSubscribeLabel.Text = _albumSubscribed ? "已收藏专辑" : "收藏专辑";
+    }
+
+    private async void AlbumSubscribeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_args is null || _args.Kind != "album" || string.IsNullOrWhiteSpace(_args.Id)) return;
+        if (!AppServices.Netease.IsLoggedIn) { await App.MainWindowInstance!.OpenLoginDialogAsync(); return; }
+        AlbumSubscribeBtn.IsEnabled = false;
+        try
+        {
+            bool next = !_albumSubscribed;
+            if (await AppServices.Netease.SetAlbumSubscriptionAsync(_args.Id, next))
+            {
+                _albumSubscribed = next;
+                UpdateAlbumSubscribeButton();
+                App.MainWindowInstance?.ShowToast(next ? "已收藏该专辑。" : "已取消收藏该专辑。", InfoBarSeverity.Success);
+            }
+            else
+            {
+                App.MainWindowInstance?.ShowToast("未能更新专辑收藏状态。", InfoBarSeverity.Warning);
+            }
+        }
+        finally { AlbumSubscribeBtn.IsEnabled = true; }
+    }
+
+    private async void MakePublicBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_playlist is not { IsOwned: true, IsPrivate: true } pl) return;
+        var dlg = new ContentDialog
+        {
+            Title = "将私密歌单设为公开",
+            Content = $"确认将私密歌单「{pl.Name}」改为公开歌单吗？公开后将无法恢复为私密歌单。",
+            PrimaryButtonText = "确认公开",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        MakePublicBtn.IsEnabled = false;
+        try
+        {
+            var (ok, err) = await AppServices.Netease.SetPlaylistPublicAsync(pl.Id);
+            if (ok)
+            {
+                pl.IsPrivate = false;
+                MakePublicBtn.Visibility = Visibility.Collapsed;
+                MakePublicMenuItem.Visibility = Visibility.Collapsed;
+                App.MainWindowInstance?.ShowToast($"歌单「{pl.Name}」已设为公开。", InfoBarSeverity.Success);
+                if (_args is not null) _ = LoadDetailAsync(_args);
+            }
+            else
+            {
+                App.MainWindowInstance?.ShowToast(err ?? "修改失败。", InfoBarSeverity.Error);
+            }
+        }
+        finally { MakePublicBtn.IsEnabled = true; }
+    }
+
+    private async void AddAllToPlaylistBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_displayedTracks.Count == 0) return;
+        await TrackSelectionController.ShowBulkAddToPlaylistDialogAsync(
+            XamlRoot, _displayedTracks, TitleText.Text, requireSecondConfirm: true);
+    }
+
     private void PlayAllBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_displayedTracks.Count > 0)
+        {
+            TagSource(_displayedTracks);
             _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, 0);
+        }
     }
 
     private void ShufflePlayBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_displayedTracks.Count == 0) return;
+        TagSource(_displayedTracks);
         AppServices.Playback.Mode = PlaybackMode.Shuffle;
         _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, Random.Shared.Next(_displayedTracks.Count));
     }
@@ -444,10 +603,20 @@ public sealed partial class PlaylistDetailPage : Page
 
     private void TracksListView_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is TrackItem track)
+        if (e.ClickedItem is not TrackItem track) return;
+        var sel = TrackSelectionController.TryGet(TracksListView);
+        if (sel is { IsSelecting: true })
         {
-            int idx = _displayedTracks.FindIndex(t => t.Id == track.Id);
-            if (idx >= 0) _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, idx);
+            bool shift = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+            bool ctrl = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+            sel.HandleClick(track, _displayedTracks, shift, ctrl);
+            return;
+        }
+        int idx = _displayedTracks.FindIndex(t => t.Id == track.Id);
+        if (idx >= 0)
+        {
+            TagSource(_displayedTracks);
+            _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, idx);
         }
     }
 

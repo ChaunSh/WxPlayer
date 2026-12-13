@@ -10,6 +10,7 @@ namespace NewPlayer.Views;
 public sealed partial class UserDetailPage : Page
 {
     public bool IsSelf { get; private set; }
+    private bool _signatureExpanded;
 
     public UserDetailPage()
     {
@@ -40,12 +41,23 @@ public sealed partial class UserDetailPage : Page
                 return;
             }
             NicknameText.Text = detail.Nickname;
+            if (!string.IsNullOrEmpty(detail.VipLabel))
+            {
+                VipBadgeText.Text = detail.VipLabel;
+                VipBadge.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                VipBadge.Visibility = Visibility.Collapsed;
+            }
             if (!string.IsNullOrWhiteSpace(detail.AvatarUrl))
                 UserAvatar.ProfilePicture = new BitmapImage(new Uri(ImageUrlHelper.Resize(detail.AvatarUrl, 180)));
-            var sig = string.IsNullOrWhiteSpace(detail.Signature) ? string.Empty : $" · {detail.Signature}";
-            StatsText.Text = detail.ListenSongs > 0
-                ? $"累计听歌 {detail.ListenSongs} 首{sig}"
-                : (string.IsNullOrWhiteSpace(detail.Signature) ? "" : detail.Signature);
+            StatsText.Text = detail.ListenSongs > 0 ? $"累计听歌 {detail.ListenSongs} 首" : "";
+            SignatureText.Text = detail.Signature ?? string.Empty;
+            _signatureExpanded = false;
+            SignatureText.MaxLines = 2;
+            SignatureToggleBtn.Content = "展开";
+            UpdateSignatureVisibility();
 
             var playlists = plTask.Result;
             OwnedPlaylistsRepeater.ItemsSource = playlists.Where(p => p.IsOwned).ToList();
@@ -55,6 +67,25 @@ public sealed partial class UserDetailPage : Page
         {
             LoadingRing.IsActive = false;
         }
+    }
+
+    private void UpdateSignatureVisibility()
+    {
+        bool hasSig = !string.IsNullOrWhiteSpace(SignatureText.Text);
+        SignaturePanel.Visibility = hasSig ? Visibility.Visible : Visibility.Collapsed;
+        SignatureToggleBtn.Visibility = hasSig && (_signatureExpanded || SignatureText.IsTextTrimmed)
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SignatureText_IsTextTrimmedChanged(TextBlock sender, IsTextTrimmedChangedEventArgs args) =>
+        UpdateSignatureVisibility();
+
+    private void SignatureToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _signatureExpanded = !_signatureExpanded;
+        SignatureText.MaxLines = _signatureExpanded ? 0 : 2;
+        SignatureToggleBtn.Content = _signatureExpanded ? "收起" : "展开";
+        UpdateSignatureVisibility();
     }
 
     private async void LogoutBtn_Click(object sender, RoutedEventArgs e)

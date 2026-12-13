@@ -267,7 +267,11 @@ public sealed class AudioPlaybackService : IDisposable
         _fmMode = mode;
         var items = await _netease.GetPersonalFmAsync(mode);
         if (items.Count > 0)
+        {
+            var fmSrc = new PlaybackSourceInfo { Kind = "fm", Title = "私人 FM" };
+            foreach (var item in items) item.Source = fmSrc;
             await PlayQueueAsync(items, 0, isPersonalFm: true);
+        }
         else
             PlaybackStatusMessage?.Invoke("未能获取私人 FM 歌曲，请确认已登录或网络正常。");
     }
@@ -421,9 +425,22 @@ public sealed class AudioPlaybackService : IDisposable
         };
     }
 
+    public void RefreshPreloadTarget()
+    {
+        _plannedNextIndex = -1;
+        if (!_settings.Settings.PreloadNextTrack)
+        {
+            CancelPreload();
+            return;
+        }
+        if (IsPlaying) SchedulePreloadNext();
+    }
+
     public async Task NextAsync(bool autoAdvance = false)
     {
         if (_queue.Count == 0) return;
+
+        bool skipVip = autoAdvance && _settings.Settings.SkipVipTracks;
 
         if (autoAdvance && Mode == PlaybackMode.RepeatOne && !_isPersonalFm)
         {
@@ -435,9 +452,10 @@ public sealed class AudioPlaybackService : IDisposable
 
         if (_isPersonalFm)
         {
-            if (_currentIndex + 1 < _queue.Count)
+            int nextFm = FindNextIndex(skipVip, allowWrap: false);
+            if (nextFm >= 0)
             {
-                _currentIndex++;
+                _currentIndex = nextFm;
                 await LoadAndPlayCurrentAsync();
             }
             else
@@ -447,9 +465,11 @@ public sealed class AudioPlaybackService : IDisposable
                 if (_disposed || !_isPersonalFm || CurrentTrack != previous) return;
                 if (more.Count > 0)
                 {
+                    int oldCount = _queue.Count;
                     _queue.AddRange(more);
                     QueueChanged?.Invoke();
-                    _currentIndex++;
+                    int candidate = FindNextIndex(skipVip, allowWrap: false);
+                    _currentIndex = candidate >= 0 ? candidate : oldCount;
                     await LoadAndPlayCurrentAsync();
                 }
             }
@@ -458,31 +478,42 @@ public sealed class AudioPlaybackService : IDisposable
 
         if (Mode == PlaybackMode.Shuffle && _queue.Count > 1)
         {
-            int next = _plannedNextIndex >= 0 && _plannedNextIndex < _queue.Count && _plannedNextIndex != _currentIndex
-                ? _plannedNextIndex
-                : PickRandomIndex();
+            bool plannedValid = _plannedNextIndex >= 0 && _plannedNextIndex < _queue.Count &&
+                                _plannedNextIndex != _currentIndex &&
+                                !(skipVip && _queue[_plannedNextIndex].IsVip);
+            int next = plannedValid ? _plannedNextIndex : PickRandomIndex(skipVip);
             _plannedNextIndex = -1;
+            if (next < 0)
+            {
+                StopAutoAdvance(skipVip ? "队列中已无其他非 VIP 歌曲可自动播放。" : null);
+                return;
+            }
             _currentIndex = next;
-        }
-        else if (_currentIndex + 1 < _queue.Count)
-        {
-            _plannedNextIndex = -1;
-            _currentIndex++;
-        }
-        else if (Mode == PlaybackMode.RepeatAll || !autoAdvance)
-        {
-            _plannedNextIndex = -1;
-            _currentIndex = 0;
         }
         else
         {
-            _wantPlay = false;
-            CancelStallWatch();
-            _player.Pause();
-            return;
+            bool allowWrap = Mode == PlaybackMode.RepeatAll || !autoAdvance;
+            int next = FindNextIndex(skipVip, allowWrap);
+            _plannedNextIndex = -1;
+            if (next < 0)
+            {
+                StopAutoAdvance(skipVip ? "队列中已无非 VIP 歌曲可自动播放。" : null);
+                return;
+            }
+            _currentIndex = next;
         }
 
         await LoadAndPlayCurrentAsync();
+    }
+
+    private void StopAutoAdvance(string? message)
+    {
+        _wantPlay = false;
+        CancelStallWatch();
+        if (_wasapi is { } w) w.Pause();
+        else _player.Pause();
+        if (!string.IsNullOrWhiteSpace(message))
+            PlaybackStatusMessage?.Invoke(message);
     }
 
     public async Task PreviousAsync()
@@ -527,28 +558,60 @@ public sealed class AudioPlaybackService : IDisposable
         _stallCts = null;
     }
 
-    private int PickRandomIndex()
+    private int FindNextIndex(bool skipVip, bool allowWrap)
     {
-        if (_queue.Count <= 1) return _currentIndex;
-        int next;
-        do { next = Random.Shared.Next(_queue.Count); } while (next == _currentIndex);
-        return next;
+        if (_queue.Count == 0) return -1;
+        for (int i = _currentIndex + 1; i < _queue.Count; i++)
+        {
+            if (!skipVip || !_queue[i].IsVip) return i;
+        }
+        if (allowWrap)
+        {
+            int limit = Math.Min(_currentIndex + 1, _queue.Count);
+            for (int i = 0; i < limit; i++)
+            {
+                if (!skipVip || !_queue[i].IsVip) return i;
+            }
+        }
+        return -1;
+    }
+
+    private int PickRandomIndex(bool skipVip = false)
+    {
+        if (_queue.Count <= 1) return skipVip ? -1 : _currentIndex;
+        if (!skipVip)
+        {
+            int next;
+            do { next = Random.Shared.Next(_queue.Count); } while (next == _currentIndex);
+            return next;
+        }
+        var candidates = new List<int>(_queue.Count);
+        for (int i = 0; i < _queue.Count; i++)
+        {
+            if (i != _currentIndex && !_queue[i].IsVip)
+                candidates.Add(i);
+        }
+        if (candidates.Count == 0) return -1;
+        return candidates[Random.Shared.Next(candidates.Count)];
     }
 
     private int PeekNextIndex()
     {
         if (_queue.Count == 0 || _currentIndex < 0) return -1;
-        if (_isPersonalFm) return _currentIndex + 1 < _queue.Count ? _currentIndex + 1 : -1;
+        bool skipVip = _settings.Settings.SkipVipTracks;
+        if (_isPersonalFm) return FindNextIndex(skipVip, allowWrap: false);
         if (Mode == PlaybackMode.RepeatOne) return -1;
         if (Mode == PlaybackMode.Shuffle)
         {
             if (_queue.Count <= 1) return -1;
-            if (_plannedNextIndex < 0 || _plannedNextIndex >= _queue.Count || _plannedNextIndex == _currentIndex)
-                _plannedNextIndex = PickRandomIndex();
+            bool plannedValid = _plannedNextIndex >= 0 && _plannedNextIndex < _queue.Count &&
+                                _plannedNextIndex != _currentIndex &&
+                                !(skipVip && _queue[_plannedNextIndex].IsVip);
+            if (!plannedValid)
+                _plannedNextIndex = PickRandomIndex(skipVip);
             return _plannedNextIndex;
         }
-        if (_currentIndex + 1 < _queue.Count) return _currentIndex + 1;
-        return Mode == PlaybackMode.RepeatAll ? 0 : -1;
+        return FindNextIndex(skipVip, allowWrap: Mode == PlaybackMode.RepeatAll);
     }
 
     private void ReleaseSource()
@@ -774,7 +837,7 @@ public sealed class AudioPlaybackService : IDisposable
 
         try
         {
-            int bufferSeconds = isLocalPreload ? 0 : Math.Clamp(_settings.Settings.AudioBufferSeconds, 0, 15);
+            int bufferSeconds = isLocalPreload ? 0 : Math.Clamp(_settings.Settings.AudioBufferSeconds, 0, 10);
             if (UseWasapiEngine)
             {
                 bool exclusive = _settings.Settings.EnableExclusiveAudio && !_exclusiveFallbackToShared;
@@ -905,7 +968,7 @@ public sealed class AudioPlaybackService : IDisposable
         if (track is null) return;
         var cts = new CancellationTokenSource();
         _stallCts = cts;
-        int timeoutSeconds = Math.Max(14, Math.Clamp(_settings.Settings.AudioBufferSeconds, 0, 15) * 3);
+        int timeoutSeconds = Math.Max(14, Math.Clamp(_settings.Settings.AudioBufferSeconds, 0, 10) * 3);
         _ = WatchBufferingStallAsync(track, timeoutSeconds, cts.Token);
     }
 

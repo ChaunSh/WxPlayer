@@ -1,17 +1,37 @@
 namespace NewPlayer.Controls;
 
-/// <summary>The queue temporarily covers the selected player view.</summary>
+internal enum PlayerDisplayMode
+{
+    Both,
+    LyricsOnly,
+    ControlsOnly
+}
+
+/// <summary>Cycles between Both, LyricsOnly, and ControlsOnly while allowing the queue overlay to cover the side pane.</summary>
 internal sealed class PlayerPaneState
 {
-    private bool _showLyrics = true;
+    public PlayerDisplayMode Mode { get; private set; } = PlayerDisplayMode.Both;
     public bool QueueVisible { get; private set; }
-    public bool LyricsVisible => _showLyrics && !QueueVisible;
+    public bool LyricsVisible => !QueueVisible && Mode != PlayerDisplayMode.ControlsOnly;
+    public bool ControlsVisible => QueueVisible || Mode != PlayerDisplayMode.LyricsOnly;
+    public bool LyricsOnlyActive => !QueueVisible && Mode == PlayerDisplayMode.LyricsOnly;
     public bool HasSidePane => LyricsVisible || QueueVisible;
 
     public void ToggleLyrics()
     {
-        _showLyrics = !LyricsVisible;
-        QueueVisible = false;
+        if (QueueVisible)
+        {
+            QueueVisible = false;
+            if (Mode == PlayerDisplayMode.ControlsOnly)
+                Mode = PlayerDisplayMode.Both;
+            return;
+        }
+        Mode = Mode switch
+        {
+            PlayerDisplayMode.Both => PlayerDisplayMode.LyricsOnly,
+            PlayerDisplayMode.LyricsOnly => PlayerDisplayMode.ControlsOnly,
+            _ => PlayerDisplayMode.Both
+        };
     }
 
     public void ToggleQueue() => QueueVisible = !QueueVisible;

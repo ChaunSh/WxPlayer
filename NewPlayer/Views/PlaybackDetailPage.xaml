@@ -341,7 +341,57 @@
                     <controls:Win2DLyricCanvas x:Name="LyricCanvas" Margin="0,0,0,50" />
                     <Button x:Name="FollowButton" Content="回到当前歌词" Click="FollowButton_Click"
                             Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                            Margin="0,0,0,56" Background="#CC272832" CornerRadius="16" />
+                            Margin="0,0,0,60" Background="#CC272832" CornerRadius="16" />
+
+                    <StackPanel x:Name="LyricsOnlyUtilityBar" Orientation="Horizontal" Spacing="8"
+                                HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                Margin="10,0,0,4" Canvas.ZIndex="12" Visibility="Collapsed">
+                        <ToggleButton x:Name="LyricsOnlyModeToggle" Click="LyricsPaneToggle_Click" IsChecked="True"
+                                      Style="{StaticResource ImmersivePillToggleStyle}"
+                                      ToolTipService.ToolTip="当前：仅显示歌词（点击切换为仅显示封面与控制）"
+                                      AutomationProperties.Name="切换歌词与播放控制显示">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}"
+                                      Glyph="{StaticResource FluentFontIconLyricsFilled}"
+                                      FontSize="18" />
+                        </ToggleButton>
+                        <ToggleButton x:Name="LyricsOnlyQueueToggle" Click="QueuePaneToggle_Click" IsChecked="False"
+                                      Style="{StaticResource ImmersivePillToggleStyle}"
+                                      ToolTipService.ToolTip="播放队列"
+                                      AutomationProperties.Name="显示或隐藏播放队列">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}"
+                                      Glyph="{StaticResource FluentFontIconListRegular}"
+                                      FontSize="18" />
+                        </ToggleButton>
+                    </StackPanel>
+
+                    <StackPanel x:Name="LyricsOnlyTransportBar" Orientation="Horizontal" Spacing="10"
+                                HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                Margin="0,0,0,4" Canvas.ZIndex="12" Visibility="Collapsed">
+                        <Button Click="PrevBtn_Click" Style="{StaticResource ImmersiveCircleBtnStyle}" ToolTipService.ToolTip="上一首">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}"
+                                      Glyph="{StaticResource FluentFontIconPrevious}"
+                                      FontSize="18" Foreground="White" />
+                        </Button>
+                        <Button Click="PlayPauseBtn_Click" Style="{StaticResource ImmersiveCircleBtnStyle}" ToolTipService.ToolTip="播放 / 暂停">
+                            <FontIcon x:Name="LyricsOnlyPlayIcon"
+                                      FontFamily="{StaticResource FluentIcons}"
+                                      Glyph="{StaticResource FluentFontIconPlayFilled}"
+                                      FontSize="22" Foreground="White" />
+                        </Button>
+                        <Button Click="NextBtn_Click" Style="{StaticResource ImmersiveCircleBtnStyle}" ToolTipService.ToolTip="下一首">
+                            <FontIcon FontFamily="{StaticResource FluentIcons}"
+                                      Glyph="{StaticResource FluentFontIconNext}"
+                                      FontSize="18" Foreground="White" />
+                        </Button>
+                        <ToggleButton x:Name="LyricsOnlyFullScreenToggle" Click="FullscreenBtn_Click"
+                                      Style="{StaticResource ImmersivePillToggleStyle}"
+                                      ToolTipService.ToolTip="全屏 / 退出全屏">
+                            <FontIcon x:Name="LyricsOnlyFullScreenIcon"
+                                      FontFamily="{StaticResource FluentIcons}"
+                                      Glyph="{StaticResource FluentFontIconEnterFullScreen}"
+                                      FontSize="18" />
+                        </ToggleButton>
+                    </StackPanel>
 
                     <StackPanel Orientation="Horizontal" Spacing="8"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"

@@ -1,4 +1,5 @@
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -9,6 +10,8 @@ using NewPlayer.Models;
 using NewPlayer.Services;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace NewPlayer.Controls;
 
@@ -16,6 +19,7 @@ public sealed partial class TrackRow : UserControl
 {
     private TrackItem? _track;
     private ListView? _list;
+    private TrackSelectionController? _selection;
     private bool _hovered, _focused, _menuOpen, _compact;
 
     public bool ShowQuickActions
@@ -43,9 +47,13 @@ public sealed partial class TrackRow : UserControl
             Duration.Text = value.DurationText;
             Badge.Visibility = value.IsVip || value.IsCloudTrack ? Visibility.Visible : Visibility.Collapsed;
             BadgeText.Text = value.IsCloudTrack ? "云盘" : "VIP";
+            Share.IsEnabled = value.CanShare;
+            Share.Opacity = value.CanShare ? 1.0 : 0.35;
+            ToolTipService.SetToolTip(Share, value.CanShare ? "分享歌曲链接" : "未匹配到网易云歌曲，无法分享");
             Cover.Source = null;
             ImageLoader.Load(Cover, value.CoverThumb, 100);
             BindCredits();
+            UpdateSelectionVisual();
             UpdateActions();
         }
     }
@@ -61,11 +69,19 @@ public sealed partial class TrackRow : UserControl
                 owner = VisualTreeHelper.GetParent(owner);
             _list = owner as ListView;
             if (_list is null) return;
+            _selection = TrackSelectionController.GetOrCreate(_list);
+            _selection.SelectionChanged += UpdateSelectionVisual;
             _list.SizeChanged += List_SizeChanged;
             LayoutForWidth(_list.ActualWidth);
+            UpdateSelectionVisual();
         };
         Unloaded += (_, _) =>
         {
+            if (_selection is not null)
+            {
+                _selection.SelectionChanged -= UpdateSelectionVisual;
+                _selection = null;
+            }
             if (_list is not null) _list.SizeChanged -= List_SizeChanged;
             _list = null;
             _hovered = _focused = _menuOpen = false;
@@ -122,11 +138,50 @@ public sealed partial class TrackRow : UserControl
         Heart.Foreground = new SolidColorBrush(liked ? ColorHelper.FromArgb(255, 255, 82, 91) : Colors.White);
     }
 
+    private void UpdateSelectionVisual()
+    {
+        bool selecting = _selection?.IsSelecting == true;
+        bool selected = _selection?.IsSelected(_track) == true;
+        SelectPlate.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        SelectCheck.Visibility = selecting ? Visibility.Visible : Visibility.Collapsed;
+        NumberBtn.Visibility = selecting ? Visibility.Collapsed : Visibility.Visible;
+        SelectCheck.IsChecked = selected;
+        Number.Text = _track?.IndexText ?? "";
+    }
+
+    private static bool IsKeyDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+
+    private IList<TrackItem>? GetListTracks() => _list?.ItemsSource as IList<TrackItem>;
+
+    private void NumberBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (Track is null || _selection is null || GetListTracks() is not { } tracks) return;
+        _selection.HandleClick(Track, tracks, IsKeyDown(VirtualKey.Shift), IsKeyDown(VirtualKey.Control));
+    }
+
+    private void SelectCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (Track is null || _selection is null || GetListTracks() is not { } tracks) return;
+        _selection.HandleClick(Track, tracks, IsKeyDown(VirtualKey.Shift), IsKeyDown(VirtualKey.Control));
+    }
+
     private void Play_Click(object sender, RoutedEventArgs e)
     {
-        if (Track is null || _list?.ItemsSource is not List<TrackItem> tracks) return;
+        if (Track is null || GetListTracks() is not { } tracks) return;
+        if (_selection is { IsSelecting: true })
+        {
+            _selection.HandleClick(Track, tracks, IsKeyDown(VirtualKey.Shift), IsKeyDown(VirtualKey.Control));
+            return;
+        }
         int index = tracks.IndexOf(Track);
-        if (index >= 0) _ = AppServices.Playback.PlayQueueAsync(tracks, index);
+        if (index >= 0)
+        {
+            var src = _selection?.SourceProvider?.Invoke();
+            if (src is not null)
+                foreach (var t in tracks) t.Source = src;
+            _ = AppServices.Playback.PlayQueueAsync(tracks.ToList(), index);
+        }
     }
 
     private async void Like_Click(object sender, RoutedEventArgs e)
@@ -188,6 +243,11 @@ public sealed partial class TrackRow : UserControl
     private void ShowMenu(FrameworkElement anchor, Point? position)
     {
         if (Track is null || _menuOpen) return;
+        if (_selection is { IsSelecting: true } && GetListTracks() is { } allTracks)
+        {
+            ShowSelectionMenu(anchor, position, allTracks);
+            return;
+        }
         var menu = new MenuFlyout();
         var next = new MenuFlyoutItem { Text = "下一首播放", Icon = new SymbolIcon(Symbol.Next) };
         next.Click += PlayNext_Click;
@@ -197,7 +257,8 @@ public sealed partial class TrackRow : UserControl
         menu.Items.Add(download);
         var share = new MenuFlyoutItem
         {
-            Text = "分享歌曲链接",
+            Text = Track.CanShare ? "分享歌曲链接" : "分享歌曲链接（未匹配网易云）",
+            IsEnabled = Track.CanShare,
             Icon = new FontIcon
             {
                 FontFamily = (FontFamily)Application.Current.Resources["FluentIcons"],
@@ -206,6 +267,19 @@ public sealed partial class TrackRow : UserControl
         };
         share.Click += Share_Click;
         menu.Items.Add(share);
+        var addToPlaylist = new MenuFlyoutItem { Text = "添加到歌单…", Icon = new SymbolIcon(Symbol.Add) };
+        addToPlaylist.Click += async (_, _) =>
+        {
+            if (Track is { } t && XamlRoot is not null)
+                await TrackSelectionController.ShowBulkAddToPlaylistDialogAsync(XamlRoot, [t], t.Name, requireSecondConfirm: false);
+        };
+        menu.Items.Add(addToPlaylist);
+        if (_selection?.OnCloudTrackDelete is { } cloudDelete && Track.IsCloudTrack)
+        {
+            var delCloud = new MenuFlyoutItem { Text = "从云盘删除", Icon = new SymbolIcon(Symbol.Delete) };
+            delCloud.Click += async (_, _) => { if (Track is { } t) await cloudDelete(t); };
+            menu.Items.Add(delCloud);
+        }
         var artists = (_compact ? CompactLinks : Artists).CreateMenu();
         var album = _compact ? null : Album.CreateMenu();
         if (artists.Items.Count + (album?.Items.Count ?? 0) > 0)
@@ -219,6 +293,87 @@ public sealed partial class TrackRow : UserControl
                     menu.Items.Add(item);
                 }
         }
+        menu.Closed += (_, _) => { _menuOpen = false; UpdateActions(); };
+        _menuOpen = true;
+        UpdateActions();
+        if (position.HasValue)
+            menu.ShowAt(anchor, new FlyoutShowOptions { Position = position.Value });
+        else
+            menu.ShowAt(anchor);
+    }
+
+    private void ShowSelectionMenu(FrameworkElement anchor, Point? position, IList<TrackItem> allTracks)
+    {
+        if (_selection is null || Track is null) return;
+        if (!_selection.IsSelected(Track))
+            _selection.HandleClick(Track, allTracks, false, true);
+
+        var selected = _selection.GetSelectedInOrder(allTracks);
+        if (selected.Count == 0) return;
+
+        var menu = new MenuFlyout();
+
+        if (!string.IsNullOrWhiteSpace(_selection.OwnedPlaylistId))
+        {
+            var removeItem = new MenuFlyoutItem
+            {
+                Text = $"从当前歌单移除 ({selected.Count} 首)",
+                Icon = new SymbolIcon(Symbol.Delete)
+            };
+            removeItem.Click += async (_, _) =>
+            {
+                var pid = _selection.OwnedPlaylistId!;
+                var ids = selected.Select(t => t.Id).ToList();
+                var (ok, err) = await AppServices.Netease.EditPlaylistTracksAsync(pid, ids, isAdd: false);
+                App.MainWindowInstance?.ShowToast(
+                    ok ? $"已从歌单移除 {ids.Count} 首歌曲。" : (err ?? "移除失败。"),
+                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
+                if (ok)
+                {
+                    _selection.Clear();
+                    if (_selection.OnTracksRemoved is { } refresh) await refresh();
+                }
+            };
+            menu.Items.Add(removeItem);
+        }
+
+        var addExisting = new MenuFlyoutItem
+        {
+            Text = $"添加到现有歌单 ({selected.Count} 首)",
+            Icon = new SymbolIcon(Symbol.Add)
+        };
+        addExisting.Click += async (_, _) =>
+        {
+            if (XamlRoot is null) return;
+            await TrackSelectionController.ShowBulkAddToPlaylistDialogAsync(
+                XamlRoot, selected, $"已选 {selected.Count} 首歌曲", requireSecondConfirm: false);
+            _selection.Clear();
+        };
+        menu.Items.Add(addExisting);
+
+        var addNew = new MenuFlyoutItem
+        {
+            Text = $"添加到新建歌单 ({selected.Count} 首)",
+            Icon = new SymbolIcon(Symbol.NewFolder)
+        };
+        addNew.Click += async (_, _) =>
+        {
+            if (XamlRoot is null) return;
+            await TrackSelectionController.ShowCreatePlaylistAndAddAsync(XamlRoot, selected);
+            _selection.Clear();
+        };
+        menu.Items.Add(addNew);
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var selectAll = new MenuFlyoutItem { Text = "全选列表", Icon = new SymbolIcon(Symbol.SelectAll) };
+        selectAll.Click += (_, _) => _selection.SelectAll(allTracks);
+        menu.Items.Add(selectAll);
+
+        var cancelSel = new MenuFlyoutItem { Text = "退出多选模式", Icon = new SymbolIcon(Symbol.Cancel) };
+        cancelSel.Click += (_, _) => _selection.Clear();
+        menu.Items.Add(cancelSel);
+
         menu.Closed += (_, _) => { _menuOpen = false; UpdateActions(); };
         _menuOpen = true;
         UpdateActions();

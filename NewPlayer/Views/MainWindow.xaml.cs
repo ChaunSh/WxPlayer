@@ -108,7 +108,7 @@ public sealed partial class MainWindow : Window
                     BrowsePage => NavBrowse,
                     PersonalFmPage => NavFm,
                     LibraryPage => NavLibrary,
-                    CloudAndHistoryPage => args.Parameter as string == "cloud" ? NavCloud : NavHistory,
+                    CloudAndHistoryPage => (args.Parameter as string == "cloud" || args.Parameter is DetailNavigationArgs { Kind: "cloud" }) ? NavCloud : NavHistory,
                     DownloadManagerPage => NavDownloads,
                     SettingsPage => NavSettings,
                     PlaylistDetailPage when args.Parameter is DetailNavigationArgs { Kind: "playlist" } liked
@@ -437,6 +437,13 @@ public sealed partial class MainWindow : Window
             ContentFrame.Navigate(typeof(ArtistDetailPage), artistId);
     }
 
+    public void NavigateToArtist(ArtistNavigationArgs args)
+    {
+        ReturnToContent();
+        if (!string.IsNullOrWhiteSpace(args.ArtistId))
+            ContentFrame.Navigate(typeof(ArtistDetailPage), args);
+    }
+
     public void NavigateToSettings(string? section = null)
     {
         _suppressNavEvent = true;
@@ -446,6 +453,45 @@ public sealed partial class MainWindow : Window
     }
 
     public void ResetDesktopLyricPosition() => _desktopLyricWindow?.ResetWindowPosition();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessWorkingSetSize(nint hProcess, nint dwMinimumWorkingSetSize, nint dwMaximumWorkingSetSize);
+
+    public (double BeforeMb, double AfterMb) ReleaseUnusedMemory()
+    {
+        using var proc = System.Diagnostics.Process.GetCurrentProcess();
+        proc.Refresh();
+        double beforeMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+
+        // Evict cached inactive pages and navigation history while keeping current page & playback alive.
+        ContentFrame.BackStack.Clear();
+        BackNavBtn.IsEnabled = false;
+        int prevCache = ContentFrame.CacheSize;
+        ContentFrame.CacheSize = 0;
+        ContentFrame.CacheSize = prevCache;
+
+        if (!_isImmersiveOpen)
+            _playerView?.ReleaseStaleMedia();
+
+        if (!QueueBtn.Flyout.IsOpen)
+        {
+            QueueListView.ItemsSource = null;
+            _queueDirty = true;
+        }
+
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+            System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+        try { SetProcessWorkingSetSize(proc.Handle, -1, -1); } catch { }
+
+        proc.Refresh();
+        double afterMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+        return (beforeMb, afterMb);
+    }
 
     public void ToggleFullscreenWindow()
     {
@@ -701,7 +747,83 @@ public sealed partial class MainWindow : Window
         ApplyCoverToBar(AppServices.Playback.CurrentCoverLocalPath);
         UpdateQuality();
         RefreshLikeIcon();
-        if (QueueBtn.Flyout.IsOpen) BindBarQueue();
+        if (QueueBtn.Flyout.IsOpen) BindBarQueue(scrollToCurrentLeading: false);
+    }
+
+    private static readonly (string Tag, string Name)[] QualityTiers =
+    [
+        ("standard", "标准音质"),
+        ("higher", "较高音质"),
+        ("exhigh", "极高音质"),
+        ("lossless", "无损音质"),
+        ("hires", "Hi-Res 无损"),
+        ("jyeffect", "高清环绕声"),
+        ("sky", "沉浸环绕声"),
+        ("jymaster", "超清母带")
+    ];
+
+    private static int QualityRank(string? level)
+    {
+        if (string.IsNullOrWhiteSpace(level)) return -1;
+        for (int i = 0; i < QualityTiers.Length; i++)
+            if (string.Equals(QualityTiers[i].Tag, level, StringComparison.OrdinalIgnoreCase))
+                return i;
+        return -1;
+    }
+
+    private async void QualityBadgeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var track = AppServices.Playback.CurrentTrack;
+        if (track is null) return;
+
+        QualityBadgeBtn.IsEnabled = false;
+        (HashSet<string> existingLevels, string maxPlay) avail;
+        string vipLabel;
+        try
+        {
+            var availTask = AppServices.Netease.GetSongQualityAvailabilityAsync(track.Id);
+            var vipTask = AppServices.Netease.EnsureCurrentUserVipLabelAsync();
+            await Task.WhenAll(availTask, vipTask);
+            avail = availTask.Result;
+            vipLabel = vipTask.Result;
+        }
+        finally
+        {
+            QualityBadgeBtn.IsEnabled = true;
+        }
+
+        int playRank = string.Equals(avail.maxPlay, "none", StringComparison.OrdinalIgnoreCase)
+            ? -1
+            : QualityRank(avail.maxPlay);
+        if (playRank >= 0)
+        {
+            if (string.Equals(vipLabel, "SVIP", StringComparison.OrdinalIgnoreCase))
+                playRank = QualityTiers.Length - 1;
+            else if (string.Equals(vipLabel, "VIP", StringComparison.OrdinalIgnoreCase))
+                playRank = Math.Max(playRank, QualityRank("jyeffect"));
+        }
+        string currentPreferred = AppServices.Settings.Settings.PreferredQuality;
+
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top };
+        for (int i = 0; i < QualityTiers.Length; i++)
+        {
+            var (tag, name) = QualityTiers[i];
+            if (!avail.existingLevels.Contains(tag)) continue;
+            bool playable = track.IsCloudTrack || i <= playRank;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = playable ? name : $"{name}（需会员/无权限）",
+                IsEnabled = playable,
+                IsChecked = playable && string.Equals(currentPreferred, tag, StringComparison.OrdinalIgnoreCase)
+            };
+            if (playable)
+            {
+                string chosenTag = tag;
+                item.Click += (_, _) => _ = AppServices.Playback.ReloadCurrentWithQualityAsync(chosenTag);
+            }
+            menu.Items.Add(item);
+        }
+        menu.ShowAt(QualityBadgeBtn);
     }
 
     private void UpdateQuality()
@@ -735,24 +857,117 @@ public sealed partial class MainWindow : Window
     private void RefreshQueueList()
     {
         _queueDirty = true;
-        if (QueueBtn.Flyout.IsOpen) BindBarQueue();
+        if (QueueBtn.Flyout.IsOpen) BindBarQueue(scrollToCurrentLeading: false);
         else QueueListView.ItemsSource = null;
     }
 
-    private void BindBarQueue()
+    private void BindBarQueue(bool scrollToCurrentLeading = true)
     {
         var playback = AppServices.Playback;
         if (_queueDirty)
         {
             ClearBarQueueButton.IsEnabled = playback.Queue.Count > 0;
+            LocateCurrentQueueBtn.IsEnabled = playback.CurrentTrack is not null;
             QueueHeaderText.Text = playback.Queue.Count == 0 ? "队列为空" : $"播放队列 ({playback.Queue.Count})";
             QueueListView.ItemsSource = null;
             QueueListView.ItemsSource = playback.Queue;
             _queueDirty = false;
         }
+        LocateCurrentQueueBtn.IsEnabled = playback.CurrentTrack is not null;
         BarQueuePanel.Height = Math.Clamp(RootLayout.ActualHeight - 166, 140, 440);
         QueueListView.SelectedIndex = playback.CurrentIndex;
-        if (playback.CurrentTrack is { } current) QueueListView.ScrollIntoView(current);
+        if (scrollToCurrentLeading && playback.CurrentTrack is { } current)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!QueueBtn.Flyout.IsOpen) return;
+                QueueListView.UpdateLayout();
+                QueueListView.ScrollIntoView(current, ScrollIntoViewAlignment.Leading);
+            });
+        }
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject? root)
+    {
+        if (root is null) return null;
+        if (root is ScrollViewer sv) return sv;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (FindScrollViewer(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
+        return null;
+    }
+
+    private void LocateCurrentQueueBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var playback = AppServices.Playback;
+        var current = playback.CurrentTrack;
+        int idx = playback.CurrentIndex;
+        if (current is null || idx < 0) return;
+
+        QueueListView.UpdateLayout();
+        var sv = FindScrollViewer(QueueListView);
+        bool alreadyAtTop = false;
+        if (sv is not null && QueueListView.ContainerFromIndex(idx) is FrameworkElement container)
+        {
+            var pt = container.TransformToVisual(sv).TransformPoint(new Windows.Foundation.Point(0, 0));
+            bool atLeading = pt.Y >= -6 && pt.Y <= 14;
+            bool atBottomClamp = sv.ScrollableHeight > 0 && (sv.ScrollableHeight - sv.VerticalOffset) <= 4 &&
+                                 pt.Y >= -6 && pt.Y < sv.ViewportHeight;
+            bool noScrollNeeded = sv.ScrollableHeight <= 1 && pt.Y >= -6;
+            alreadyAtTop = atLeading || atBottomClamp || noScrollNeeded;
+        }
+
+        if (!alreadyAtTop)
+        {
+            QueueListView.ScrollIntoView(current, ScrollIntoViewAlignment.Leading);
+            return;
+        }
+
+        var src = current.Source;
+        if (src is not { CanJump: true })
+        {
+            string reason = src?.Kind switch
+            {
+                "fm" => "当前歌曲来自私人 FM，无对应歌单可跳转。",
+                "intelligence" => "当前歌曲来自心动模式，无对应歌单可跳转。",
+                _ => "当前歌曲暂无可跳转的来源歌单。"
+            };
+            ShowToast(reason, InfoBarSeverity.Informational);
+            return;
+        }
+
+        if (QueueBtn.Flyout.IsOpen) QueueBtn.Flyout.Hide();
+
+        switch (src.Kind)
+        {
+            case "artist-hot":
+            case "artist-all":
+                NavigateToArtist(new ArtistNavigationArgs
+                {
+                    ArtistId = src.Id,
+                    InitialTab = src.Kind == "artist-all" ? "all-songs" : "hot-songs",
+                    FocusTrackId = current.Id
+                });
+                break;
+            case "cloud":
+                ReturnToContent();
+                ContentFrame.Navigate(typeof(CloudAndHistoryPage), new DetailNavigationArgs
+                {
+                    Kind = "cloud",
+                    FocusTrackId = current.Id
+                });
+                break;
+            default:
+                NavigateToDetail(new DetailNavigationArgs
+                {
+                    Kind = src.Kind,
+                    Id = src.Id,
+                    Title = src.Title,
+                    CoverUrl = src.CoverUrl,
+                    Subtitle = src.Subtitle,
+                    FocusTrackId = current.Id
+                });
+                break;
+        }
     }
 
     private void UpdatePlaybackModeIcon(PlaybackMode mode)
@@ -929,6 +1144,8 @@ public sealed partial class MainWindow : Window
         var tracks = await AppServices.Netease.GetIntelligencePlaylistAsync(pid, seed);
         if (tracks.Count > 0)
         {
+            var intelSrc = new PlaybackSourceInfo { Kind = "intelligence", Title = "心动模式" };
+            foreach (var t in tracks) t.Source = intelSrc;
             await AppServices.Playback.PlayQueueAsync(tracks, 0);
             ShowToast($"已开启心动模式（{tracks.Count} 首）。", InfoBarSeverity.Success);
         }
