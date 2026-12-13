@@ -160,6 +160,12 @@
                                            SmallChange="25" LargeChange="100" SpinButtonPlacementMode="Inline"
                                            AutomationProperties.Name="HDR 歌词目标亮度（尼特）" ValueChanged="HdrNits_ValueChanged" />
                             </Grid>
+                            <Grid x:Name="HdrPreviewRow" Visibility="Collapsed" ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                <TextBlock x:Name="HdrStatus" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource SubtleTextBrush}" AutomationProperties.LiveSetting="Polite" />
+                                <Grid x:Name="HdrPreview" Grid.Column="1" Width="148" Height="42" Background="#202124"
+                                      IsHitTestVisible="False" AutomationProperties.Name="左侧为 SDR 白色，右侧为 HDR 高亮" />
+                            </Grid>
                         </StackPanel>
                     </Border>
 

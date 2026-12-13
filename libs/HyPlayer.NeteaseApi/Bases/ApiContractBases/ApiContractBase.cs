@@ -50,7 +50,9 @@ public abstract class ApiContractBase<TRequest, TResponse, TError, TActualReques
 
     protected Dictionary<string, string?> BuildRequestCookies(ApiHandlerOption option)
     {
-        var cookies = option.Cookies.ToDictionary(t => t.Key, t => (string?)t.Value);
+        Dictionary<string, string?> cookies;
+        lock (option.Cookies)
+            cookies = option.Cookies.ToDictionary(t => t.Key, t => (string?)t.Value);
         foreach (var keyValuePair in Cookies)
         {
             cookies[keyValuePair.Key] = keyValuePair.Value;
@@ -136,12 +138,17 @@ public abstract class ApiContractBase<TRequest, TResponse, TError, TActualReques
         if (!response.Headers.TryGetValues("Set-Cookie", out var rawSetCookies))
             return;
 
-        foreach (var rawSetCookie in rawSetCookies)
-        {
-            var arr1 = rawSetCookie.Split(';');
-            var arr2 = arr1[0].TrimStart().Split('=');
-            option.Cookies[arr2[0]] = arr2[1];
-        }
+        lock (option.Cookies)
+            foreach (var rawSetCookie in rawSetCookies)
+            {
+                var pair = rawSetCookie.AsSpan();
+                int end = pair.IndexOf(';');
+                if (end >= 0) pair = pair[..end];
+                int split = pair.IndexOf('=');
+                if (split < 1) continue;
+                var name = pair[..split].Trim();
+                if (!name.IsEmpty) option.Cookies[name.ToString()] = pair[(split + 1)..].Trim().ToString();
+            }
     }
 
     protected static async Task<Results<TResponseModel, ErrorResultBase>> ProcessJsonResponseAsync<TResponseModel>(

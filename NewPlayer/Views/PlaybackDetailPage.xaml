@@ -105,6 +105,9 @@
             <controls:BackgroundDither />
         </Border>
 
+        <!-- Unified FP16 swap chain host for HDR lyrics and seamless backdrop -->
+        <Grid x:Name="HdrBackdropHost" IsHitTestVisible="False" />
+
         <Button x:Name="CollapseBtn" Click="CollapseBtn_Click" AutomationProperties.Name="收起播放页"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"

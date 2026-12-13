@@ -25,11 +25,13 @@ public sealed class Win2DLyricCanvas : UserControl
     private readonly LyricDisplay _display = new();
     private ParsedLyrics _lyrics = ParsedLyrics.Empty;
     private Func<TimeSpan>? _positionProvider;
-    private LyricSurface? _surface;
+    private ILyricView? _surface;
+    private Grid? _hdrBackdropHost;
+    private ILyricBackdrop? _hdrBackdrop;
     private XamlRoot? _attachedRoot;
     private ListView? _textView;
     private int _textIndex = -2, _active = -1, _hover = -1;
-    private bool _open, _playing, _disposed, _pendingLayout;
+    private bool _open, _playing, _disposed, _pendingLayout, _hdrFailed;
     private double _rasterScale, _lastGesture, _sampleAt, _sampleMs;
     private double Now => _clock.Elapsed.TotalSeconds;
     private double PositionMs => _sampleMs + (_playing ? (Now - _sampleAt) * 1000 : 0);
@@ -40,13 +42,14 @@ public sealed class Win2DLyricCanvas : UserControl
     public string ScaleMode { get; set; } = "Auto";
     public int ScalePercent { get; set; } = 100;
     public bool HdrEnabled { get; set; }
+    internal WindowId? OutputWindow { get; set; }
     public int HdrNits { get; set; } = 600;
     public event Action<TimeSpan>? SeekRequested;
     public event Action<bool>? BrowsingChanged;
 
     public Win2DLyricCanvas()
     {
-        _display.Changed += InvalidateStyle;
+        _display.Changed += () => { _hdrFailed = false; InvalidateStyle(); };
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
         Background = _host.Background = _canvas.Background = new SolidColorBrush(Colors.Transparent);
@@ -108,7 +111,11 @@ public sealed class Win2DLyricCanvas : UserControl
 
     private void Suspend(bool keepDisplay = false)
     {
-        if (!keepDisplay) _display.Dispose();
+        if (!keepDisplay)
+        {
+            _display.Dispose();
+            _hdrFailed = false;
+        }
         _lineTimer.Stop();
         EndBrowsing();
         _hover = -1;
@@ -132,11 +139,24 @@ public sealed class Win2DLyricCanvas : UserControl
 
     public void BindPositionProvider(Func<TimeSpan> provider) => _positionProvider = provider;
 
+    internal void AttachHdrBackdrop(Grid host, ILyricBackdrop backdrop)
+    {
+        if (_hdrBackdropHost is not null) _hdrBackdropHost.SizeChanged -= OnBackdropHostSizeChanged;
+        _hdrBackdropHost = host;
+        _hdrBackdrop = backdrop;
+        _hdrBackdropHost.SizeChanged += OnBackdropHostSizeChanged;
+    }
+
+    private void OnBackdropHostSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_surface is LyricHdrView) InvalidateStyle();
+    }
+
     internal void UpdateDisplay()
     {
         if (!HdrEnabled) _display.Dispose();
-        else if (Visible && XamlRoot?.ContentIslandEnvironment is { } env)
-            _display.Configure(env.AppWindowId, HdrEnabled, HdrNits);
+        else if (Visible && (OutputWindow ?? XamlRoot?.ContentIslandEnvironment?.AppWindowId) is { } id)
+            _display.Configure(id, HdrEnabled, HdrNits);
     }
 
     public void SetOverlayVisible(bool visible)
@@ -240,7 +260,7 @@ public sealed class Win2DLyricCanvas : UserControl
             {
                 float font = ScaleMode == "Custom" ? 27f * Math.Clamp(ScalePercent, 60, 180) / 100f
                     : (float)Math.Clamp(Math.Min(_canvas.ActualWidth * 0.056, _canvas.ActualHeight * 0.064), 20, 38);
-                _surface = new LyricSurface(_canvas, _lyrics, ShowTranslation, ShowRomaji, font, _display.Light.Highlight);
+                _surface = CreateView(font);
                 snap = true;
             }
             bool motion = Motion.Enabled;
@@ -255,6 +275,31 @@ public sealed class Win2DLyricCanvas : UserControl
             _surface = null;
             ShowTextView();
         }
+    }
+
+    private ILyricView CreateView(float font)
+    {
+        if (_display.Light.IsHdr && !_hdrFailed)
+        {
+            try
+            {
+                var hdr = new LyricHdrView(_canvas, _lyrics, ShowTranslation, ShowRomaji, font, _display.Light, () => Now,
+                    _hdrBackdropHost, _hdrBackdrop);
+                hdr.Failed += () =>
+                {
+                    if (_surface != hdr) return;
+                    _hdrFailed = true;
+                    InvalidateStyle();
+                };
+                return hdr;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine(ex);
+                _hdrFailed = true;
+            }
+        }
+        return new LyricSurface(_canvas, _lyrics, ShowTranslation, ShowRomaji, font);
     }
 
     public void OnWheel(object sender, PointerRoutedEventArgs e)

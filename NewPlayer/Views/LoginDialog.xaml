@@ -11,6 +11,10 @@
         </Grid>
         <TextBlock x:Name="QrStatusText" TextAlignment="Center" TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite" />
-        <Button Content="刷新二维码" Click="RefreshQrBtn_Click" HorizontalAlignment="Center" />
+        <StackPanel Spacing="4" HorizontalAlignment="Center">
+            <Button Content="刷新二维码" Click="RefreshQrBtn_Click" HorizontalAlignment="Center" />
+            <HyperlinkButton x:Name="NewDeviceBtn" Content="生成随机设备 ID 并刷新" HorizontalAlignment="Center"
+                             Click="NewDeviceBtn_Click" ToolTipService.ToolTip="只更新本应用的登录设备标识，需要重新扫码" />
+        </StackPanel>
     </StackPanel>
 </ContentDialog>

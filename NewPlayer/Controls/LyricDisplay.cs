@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Display;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 
 namespace NewPlayer.Controls;
 
@@ -9,8 +10,12 @@ internal sealed class LyricDisplay : IDisposable
 {
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private DisplayInformation? _display;
+    private AppWindow? _window;
+    private DisplayId? _monitor;
+    private bool _pending;
     private int _target;
     public LyricLuminance Light { get; private set; }
+    public string Status { get; private set; } = "";
     public event Action? Changed;
 
     public void Configure(WindowId id, bool enabled, int target)
@@ -20,45 +25,94 @@ internal sealed class LyricDisplay : IDisposable
             Dispose();
             return;
         }
-        if (_display != null && _target == target) return;
+        if (_window?.Id == id && _display != null && _target == target) return;
         _target = target;
         try
         {
-            if (_display is null)
+            if (_window?.Id != id)
             {
-                _display = DisplayInformation.CreateForWindowId(id);
-                _display.AdvancedColorInfoChanged += OnColorChanged;
+                Detach();
+                _window = AppWindow.GetFromWindowId(id);
+                if (_window != null) _window.Changed += WindowChanged;
             }
-            Refresh();
+            SelectMonitor(true);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { Dispose(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportFailure(ex); }
+    }
+
+    private void WindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (_pending || !(args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange)) return;
+        _pending = true;
+        _dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _pending = false;
+            if (_window == sender) SelectMonitor(false);
+        });
     }
 
     private void OnColorChanged(DisplayInformation sender, object args) =>
-        _dispatcher.TryEnqueue(() => { if (_display == sender) Refresh(); });
+        _dispatcher.TryEnqueue(() => { if (_display == sender) SelectMonitor(true); });
 
-    private void Refresh()
+    private void SelectMonitor(bool refresh)
     {
-        LyricLuminance light = default;
         try
         {
-            if (_display?.GetAdvancedColorInfo() is { } info)
-                light = LyricLuminance.Resolve(info.CurrentAdvancedColorKind == DisplayAdvancedColorKind.HighDynamicRange,
-                    _target, info.SdrWhiteLevelInNits, info.MaxLuminanceInNits);
+            if (_window == null) throw new InvalidOperationException();
+            var monitor = DisplayArea.GetFromWindowId(_window.Id, DisplayAreaFallback.Nearest).DisplayId;
+            if (_display == null || _monitor != monitor)
+            {
+                CloseDisplay();
+                _display = DisplayInformation.CreateForDisplayId(monitor);
+                _monitor = monitor;
+                _display.AdvancedColorInfoChanged += OnColorChanged;
+            }
+            else if (!refresh) return;
+
+            var info = _display.GetAdvancedColorInfo();
+            bool hdr = info.CurrentAdvancedColorKind == DisplayAdvancedColorKind.HighDynamicRange;
+            double white = info.SdrWhiteLevelInNits, peak = info.MaxLuminanceInNits;
+            var light = LyricLuminance.Resolve(hdr, _target, white, peak);
+            string status = !hdr ? "当前屏幕处于 SDR 模式。请开启 Windows HDR 或移到 HDR 屏幕。"
+                : !double.IsFinite(white) || white <= 0 ? "无法读取屏幕的 SDR 白色亮度，已使用普通显示。"
+                : !light.IsHdr ? $"当前 SDR 白色亮度为 {white:0} 尼特，目标或屏幕峰值过低。"
+                : $"当前屏幕已开启 HDR · SDR 白色 {white:0} 尼特 · 高亮目标 {light.Highlight * 80:0} 尼特";
+            SetState(light, status);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { }
-        if (Light == light) return;
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportFailure(ex); }
+    }
+
+    private void ReportFailure(Exception ex) =>
+        SetState(default, $"未能检测当前屏幕，已使用普通显示（0x{ex.HResult:X8}）。");
+
+    private void SetState(LyricLuminance light, string status)
+    {
+        if (Light == light && Status == status) return;
         Light = light;
+        Status = status;
         Changed?.Invoke();
     }
 
-    public void Dispose()
+    private void CloseDisplay()
     {
         if (_display is null) return;
         var display = _display;
         _display = null;
+        _monitor = null;
         try { display.AdvancedColorInfoChanged -= OnColorChanged; } catch { }
         try { display.Dispose(); } catch { }
-        Refresh();
+    }
+
+    private void Detach()
+    {
+        if (_window != null) _window.Changed -= WindowChanged;
+        _window = null;
+        CloseDisplay();
+    }
+
+    public void Dispose()
+    {
+        Detach();
+        SetState(default, "");
     }
 }

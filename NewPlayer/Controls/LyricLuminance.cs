@@ -6,6 +6,7 @@ namespace NewPlayer.Controls;
 internal readonly record struct LyricLuminance(float PaperWhite, float Highlight)
 {
     public bool IsHdr => Highlight > PaperWhite;
+    public Vector4? HighlightColor => IsHdr ? new Vector4(Highlight, Highlight, Highlight, 1f) : null;
 
     public static LyricLuminance Resolve(bool hdrActive, int requested, double white, double peak)
     {

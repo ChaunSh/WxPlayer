@@ -92,7 +92,12 @@ public sealed class NeteaseService
         _uploadClient = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(30) };
     }
 
-    private void PersistCookies() => _settings.SaveSessionCookies(_api.Option.Cookies);
+    private void PersistCookies()
+    {
+        Dictionary<string, string> snapshot;
+        lock (_api.Option.Cookies) snapshot = new(_api.Option.Cookies);
+        _settings.SaveSessionCookies(snapshot);
+    }
 
     public async Task InitializeAsync()
     {
@@ -115,7 +120,7 @@ public sealed class NeteaseService
         await _anonGate.WaitAsync();
         try
         {
-            var deviceId = Guid.NewGuid().ToString("N")[..16];
+            var deviceId = QrLoginSession.EnsureDevice(_api.Option);
             var res = await _api.RequestAsync(NeteaseApis.RegisterAnonymousApi, new RegisterAnonymousRequest { DeviceId = deviceId });
             PersistCookies();
             return res.IsSuccess;
@@ -149,29 +154,30 @@ public sealed class NeteaseService
         }
     }
 
-    public async Task<(bool Ok, string? Unikey, string? Error)> CreateQrKeyAsync(CancellationToken ct)
+    internal async Task<QrLoginSession> StartQrLoginAsync(bool regenerate, CancellationToken ct)
     {
-        var res = await _api.RequestAsync(NeteaseApis.LoginQrCodeUnikeyApi, new LoginQrCodeUnikeyRequest(), ct);
-        ct.ThrowIfCancellationRequested();
-        PersistCookies();
-        return res.Match(
-            ok => (true, ok.Unikey, (string?)null),
-            err => (false, (string?)null, err.Message));
+        await _anonGate.WaitAsync(ct);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var session = new QrLoginSession(_api, regenerate);
+            PersistCookies();
+            return session;
+        }
+        finally { _anonGate.Release(); }
     }
 
-    public async Task<(int Code, string? Message)> CheckQrStatusAsync(string unikey, CancellationToken ct)
+    internal async Task<bool> FinishQrLoginAsync(QrLoginSession session, CancellationToken ct)
     {
-        var res = await _api.RequestAsync(NeteaseApis.LoginQrCodeCheckApi, new LoginQrCodeCheckRequest { Unikey = unikey }, ct);
-        ct.ThrowIfCancellationRequested();
+        session.Commit(_api.Option, ct);
         PersistCookies();
-        return res.Match(
-            ok => (ok.Code, ok.Message),
-            err => (err.ErrorCode, err.Message));
+        return await RefreshLoginStatusAsync(ct);
     }
 
-    public async Task<bool> RefreshLoginStatusAsync()
+    public async Task<bool> RefreshLoginStatusAsync(CancellationToken ct = default)
     {
-        var res = await _api.RequestAsync(NeteaseApis.LoginStatusApi, new LoginStatusRequest());
+        var res = await _api.RequestAsync(NeteaseApis.LoginStatusApi, new LoginStatusRequest(), ct);
+        ct.ThrowIfCancellationRequested();
         PersistCookies();
         if (res.IsSuccess && res.Value?.Profile is { UserId: not null } profile)
         {
@@ -196,7 +202,12 @@ public sealed class NeteaseService
 
     public void Logout()
     {
-        _api.Option.Cookies.Clear();
+        lock (_api.Option.Cookies)
+        {
+            var device = _api.Option.Cookies.GetValueOrDefault("deviceId");
+            _api.Option.Cookies.Clear();
+            if (!string.IsNullOrEmpty(device)) _api.Option.Cookies["deviceId"] = device;
+        }
         PersistCookies();
         CurrentUser = null;
         LikedSongIds.Clear();

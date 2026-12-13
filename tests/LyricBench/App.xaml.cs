@@ -17,6 +17,23 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (Environment.GetCommandLineArgs().Contains("--check-hdr"))
+        {
+            var report = Path.Combine(AppContext.BaseDirectory, "hdr-check.txt");
+            try
+            {
+                HdrInkChecks.Run();
+                File.WriteAllText(report, "PASS  HDR glyph coverage, transparent background and scRGB brightness");
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(report, ex.ToString());
+                Environment.ExitCode = 1;
+            }
+            Exit();
+            return;
+        }
+
         var canvas = new Win2DLyricCanvas { ShowTranslation = true };
         _window = new Window
         {

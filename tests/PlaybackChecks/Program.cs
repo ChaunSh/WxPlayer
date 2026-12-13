@@ -249,6 +249,9 @@ Console.WriteLine("PASS  Missing, ambiguous and recovered artist metadata");
 
 var hdr = LyricLuminance.Resolve(true, 600, 200, 1000);
 Check(hdr.IsHdr && hdr.PaperWhite == 2.5f && hdr.Highlight == 7.5f, "Linear scRGB white levels");
+Check(hdr.HighlightColor == new System.Numerics.Vector4(7.5f, 7.5f, 7.5f, 1f) &&
+      LyricLuminance.Resolve(false, 600, 200, 1000).HighlightColor is null,
+      "Pass the unclamped scRGB color to the glyphs only on an HDR display");
 Check(LyricLuminance.Resolve(true, 2000, 160, 640).Highlight == 8f, "Respect display limit");
 Check(LyricLuminance.Resolve(true, 5000, 160, 0).Highlight == 25f, "Bound requests even without peak info");
 Check(!LyricLuminance.Resolve(false, 600, 200, 1000).IsHdr &&

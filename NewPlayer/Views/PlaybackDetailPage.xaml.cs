@@ -36,6 +36,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         });
         _timeline.AttachRail(DetailRail);
         LyricsPaneGrid.AddHandler(PointerWheelChangedEvent, new PointerEventHandler(LyricCanvas.OnWheel), true);
+        LyricCanvas.AttachHdrBackdrop(HdrBackdropHost, FluidBg);
         LyricCanvas.BindPositionProvider(() => AppServices.Playback.Position);
         LyricCanvas.SeekRequested += AppServices.Playback.Seek;
         LyricCanvas.BrowsingChanged += browsing =>
@@ -93,6 +94,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         var st = AppServices.Settings.Settings;
         FluidBg.IsFluidEnabled = st.EnableFluidBackground;
         LyricCanvas.HdrEnabled = st.EnableHdrLyrics;
+        LyricCanvas.OutputWindow = App.MainWindowInstance?.AppWindow.Id;
         LyricCanvas.HdrNits = st.HdrLyricNits;
         LyricCanvas.UpdateDisplay();
         TransToggle.IsChecked = st.ShowTranslationInPlayer;

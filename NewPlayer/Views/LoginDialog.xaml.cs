@@ -18,7 +18,7 @@ public sealed partial class LoginDialog : ContentDialog
         Closed += (_, _) => _qrCts?.Cancel();
     }
 
-    private async Task StartQrFlowAsync()
+    private async Task StartQrFlowAsync(bool regenerate = false)
     {
         _qrCts?.Cancel();
         using var cts = new CancellationTokenSource();
@@ -28,25 +28,21 @@ public sealed partial class LoginDialog : ContentDialog
         {
             QrBusy.IsActive = true;
             QrImage.Source = null;
-            QrStatusText.Text = "正在获取二维码…";
-            var (ok, unikey, err) = await AppServices.Netease.CreateQrKeyAsync(cts.Token);
-            cts.Token.ThrowIfCancellationRequested();
-            if (!ok || string.IsNullOrWhiteSpace(unikey))
-            {
-                QrStatusText.Text = $"获取二维码失败：{err}";
-                return;
-            }
-
+            NewDeviceBtn.IsEnabled = false;
+            QrStatusText.Text = regenerate ? "正在更新设备信息…" : "正在获取二维码…";
+            var session = await AppServices.Netease.StartQrLoginAsync(regenerate, cts.Token);
+            var unikey = await session.CreateKeyAsync(cts.Token);
             var image = await RenderQrAsync($"https://music.163.com/login?codekey={unikey}");
             cts.Token.ThrowIfCancellationRequested();
             QrImage.Source = image;
             QrBusy.IsActive = false;
-            QrStatusText.Text = "等待扫码";
+            NewDeviceBtn.IsEnabled = true;
+            QrStatusText.Text = regenerate ? "已生成新设备 ID，请重新扫码" : "等待扫码";
 
             while (!cts.IsCancellationRequested)
             {
                 await Task.Delay(2000, cts.Token);
-                var (code, msg) = await AppServices.Netease.CheckQrStatusAsync(unikey, cts.Token);
+                var (code, msg) = await session.PollAsync(cts.Token);
                 cts.Token.ThrowIfCancellationRequested();
                 if (code == 800)
                 {
@@ -65,19 +61,28 @@ public sealed partial class LoginDialog : ContentDialog
                 else if (code == 803)
                 {
                     QrStatusText.Text = "登录成功，正在同步账号信息...";
-                    bool signedIn = await AppServices.Netease.RefreshLoginStatusAsync();
+                    NewDeviceBtn.IsEnabled = false;
+                    bool signedIn = await AppServices.Netease.FinishQrLoginAsync(session, cts.Token);
                     cts.Token.ThrowIfCancellationRequested();
                     if (signedIn) Hide();
                     else QrStatusText.Text = "账号同步失败，请刷新二维码后重试。";
                     return;
                 }
-                else if (!string.IsNullOrWhiteSpace(msg))
+                else
                 {
-                    QrStatusText.Text = $"状态 ({code}): {msg}";
+                    QrImage.Source = null;
+                    QrStatusText.Text = code == 8821
+                        ? "网易云未接受此次登录（8821）。请确认手机端已更新，或生成新的设备 ID 后重新扫码。"
+                        : msg ?? $"扫码失败（{code}），请刷新二维码。";
+                    return;
                 }
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (InvalidOperationException ex)
+        {
+            if (!cts.IsCancellationRequested) QrStatusText.Text = ex.Message;
+        }
         catch (Exception ex)
         {
             if (!cts.IsCancellationRequested) QrStatusText.Text = $"无法连接网易云音乐，{ex.Message}";
@@ -88,6 +93,7 @@ public sealed partial class LoginDialog : ContentDialog
             {
                 _qrCts = null;
                 QrBusy.IsActive = false;
+                NewDeviceBtn.IsEnabled = true;
             }
         }
     }
@@ -112,4 +118,6 @@ public sealed partial class LoginDialog : ContentDialog
     }
 
     private void RefreshQrBtn_Click(object sender, RoutedEventArgs e) => _ = StartQrFlowAsync();
+
+    private void NewDeviceBtn_Click(object sender, RoutedEventArgs e) => _ = StartQrFlowAsync(regenerate: true);
 }

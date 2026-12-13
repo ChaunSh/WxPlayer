@@ -1,6 +1,5 @@
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
-using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Text;
 using Microsoft.Graphics.Canvas.UI.Composition;
 using Microsoft.Graphics.DirectX;
@@ -17,7 +16,9 @@ namespace NewPlayer.Controls;
 
 // Rasterize each nearby row once. Scroll a single container and animate the masks
 // on the compositor, without an application render loop or a full-window texture.
-internal sealed class LyricSurface : IDisposable
+// SDR only: WinUI 3 composes these surfaces into an SDR target, so FP16 pixels above
+// 1.0 would be clipped. HDR outputs use LyricHdrView instead.
+internal sealed class LyricSurface : ILyricView
 {
     private readonly Grid _host;
     private readonly Compositor _compositor;
@@ -27,6 +28,7 @@ internal sealed class LyricSurface : IDisposable
     private readonly CanvasTextFormat _main, _sub;
     private readonly ParsedLyrics _lyrics;
     private readonly bool _translation, _romaji;
+    internal const float ActiveScale = 1.04f;
     private readonly float _width, _height, _inset, _gap, _density;
     private readonly Dictionary<int, Row> _rows = [];
     // Detached rows have no running animations. Reuse them on a direction change,
@@ -41,20 +43,18 @@ internal sealed class LyricSurface : IDisposable
     private float _destination, _from;
     private double _started, _duration;
     private bool _browsing;
-    private float _hdrWhite;
 
-    public LyricSurface(Grid host, ParsedLyrics lyrics, bool translation, bool romaji, float font, float hdrWhite)
+    public LyricSurface(Grid host, ParsedLyrics lyrics, bool translation, bool romaji, float font)
     {
         _host = host;
         _lyrics = lyrics;
         _translation = translation;
         _romaji = romaji;
-        _hdrWhite = hdrWhite;
         _width = (float)host.ActualWidth;
         _height = (float)host.ActualHeight;
-        _density = (float)host.XamlRoot.RasterizationScale * 1.04f;
-        _gap = Math.Clamp(font * 0.86f, 16, 30);
-        _inset = Math.Clamp(_width * 0.055f, 14, 34);
+        _density = (float)host.XamlRoot.RasterizationScale * ActiveScale;
+        _gap = RowGap(font);
+        _inset = SideInset(_width);
         _compositor = ElementCompositionPreview.GetElementVisual(host).Compositor;
         _device = CanvasDevice.GetSharedDevice();
         _graphics = CanvasComposition.CreateCompositionGraphicsDevice(_compositor, _device);
@@ -71,7 +71,11 @@ internal sealed class LyricSurface : IDisposable
         ElementCompositionPreview.SetElementChildVisual(host, _viewport);
     }
 
-    private static CanvasTextFormat Format(float size) => new()
+    internal static float RowGap(float font) => Math.Clamp(font * 0.86f, 16, 30);
+    internal static float SideInset(float width) => Math.Clamp(width * 0.055f, 14, 34);
+    internal static float MaxTextWidth(float width, float inset) => Math.Max(1, (width - inset * 2) / 1.045f);
+
+    internal static CanvasTextFormat Format(float size) => new()
     {
         FontFamily = "Microsoft YaHei UI", FontSize = size, WordWrapping = CanvasWordWrapping.Wrap,
         Options = CanvasDrawTextOptions.NoPixelSnap
@@ -90,7 +94,7 @@ internal sealed class LyricSurface : IDisposable
             return cached;
         }
         var line = _lyrics.Lines[index];
-        float maxWidth = Math.Max(1, (_width - _inset * 2) / 1.045f);
+        float maxWidth = MaxTextWidth(_width, _inset);
         using var main = new CanvasTextLayout(_device, line.Text, _main, maxWidth, 4096);
         CanvasTextLayout? Sub(string? str) => string.IsNullOrWhiteSpace(str)
             ? null : new CanvasTextLayout(_device, str, _sub, maxWidth, 4096);
@@ -106,28 +110,37 @@ internal sealed class LyricSurface : IDisposable
         var pixels = new Size(Math.Ceiling((w + 8) * _density), Math.Ceiling((h + 8) * _density));
         var surface = _graphics.CreateDrawingSurface(pixels,
             DirectXPixelFormat.B8G8R8A8UIntNormalized, DirectXAlphaMode.Premultiplied);
-        using (var ds = CanvasComposition.CreateDrawingSession(surface,
-            new Rect(0, 0, pixels.Width, pixels.Height), 96 * _density))
+        Row row;
+        try
         {
-            ds.Clear(Color.FromArgb(0, 0, 0, 0));
-            ds.DrawTextLayout(main, 4, 4, Colors.White);
-            float subY = 4 + mainHeight + 5;
-            if (translation is not null)
+            using (var ds = CanvasComposition.CreateDrawingSession(surface,
+                new Rect(0, 0, pixels.Width, pixels.Height), 96 * _density))
             {
-                ds.DrawTextLayout(translation, 4, subY, Color.FromArgb(212, 255, 255, 255));
-                subY += (float)translation.LayoutBounds.Height + 5;
+                ds.Clear(default(Color));
+                ds.DrawTextLayout(main, 4, 4, Colors.White);
+                float subY = 4 + mainHeight + 5;
+                if (translation is not null)
+                {
+                    ds.DrawTextLayout(translation, 4, subY, Color.FromArgb(212, 255, 255, 255));
+                    subY += (float)translation.LayoutBounds.Height + 5;
+                }
+                if (romaji is not null)
+                    ds.DrawTextLayout(romaji, 4, subY, Color.FromArgb(176, 255, 255, 255));
             }
-            if (romaji is not null)
-                ds.DrawTextLayout(romaji, 4, subY, Color.FromArgb(176, 255, 255, 255));
+            row = new Row(this, index, surface, new((float)pixels.Width / _density, (float)pixels.Height / _density),
+                h, mainHeight, line.HasTimedWords ? MeasureWords(main, line) : null);
         }
-        var row = new Row(this, index, surface, new((float)pixels.Width / _density, (float)pixels.Height / _density),
-            h, mainHeight, line.HasTimedWords ? MeasureWords(main, line) : null);
+        catch
+        {
+            surface.Dispose();
+            throw;
+        }
         _rows.Add(index, row);
         _strip.Children.InsertAtTop(row.Root);
         return row;
     }
 
-    private static List<LyricSweep> MeasureWords(CanvasTextLayout layout, LyricLine line)
+    internal static List<LyricSweep> MeasureWords(CanvasTextLayout layout, LyricLine line)
     {
         var bands = new List<LyricSweep>();
         int cursor = 0;
@@ -256,8 +269,8 @@ internal sealed class LyricSurface : IDisposable
                 float opacity = current ? 1 : hovered ? 0.91f : browsing ? 0.65f : Math.Max(0.26f, 0.66f - distance * 0.078f);
                 float edge = Math.Min(row.Bottom + y, _height - row.Top - y) / Math.Min(88, _height * 0.24f);
                 float alpha = opacity * Math.Clamp(edge, 0, 1);
-                row.Style(alpha, current ? 1.04f : hovered ? 0.99f : 0.93f, hovered, instant);
-                if (current && alpha > 0 && (motion || _hdrWhite > 0))
+                row.Style(alpha, current ? ActiveScale : hovered ? 0.99f : 0.93f, hovered, instant);
+                if (current && alpha > 0 && motion)
                 {
                     if (resync || !row.Sweeping) row.Highlight(positionMs, playing, motion);
                 }
@@ -305,12 +318,10 @@ internal sealed class LyricSurface : IDisposable
         private readonly LyricSurface _owner;
         private readonly CompositionDrawingSurface _surface;
         private readonly CompositionSurfaceBrush _brush;
-        private CompositionDrawingSurface? _hdrSurface;
-        private CompositionSurfaceBrush? _hdrBrush;
         private readonly SpriteVisual _text;
         private readonly SpriteVisual? _subtitle;
         private readonly List<LyricSweep>? _bands;
-        private readonly List<(SpriteVisual Visual, InsetClip Clip)> _highlights = [];
+        private readonly List<(SpriteVisual Lit, InsetClip Clip)> _highlights = [];
         private SpriteVisual? _hover;
         private float _scale = -1, _opacity = -1;
         public readonly int Index;
@@ -320,7 +331,7 @@ internal sealed class LyricSurface : IDisposable
         public float Top { get; private set; }
         public float Center => Top + Height * 0.5f;
         public float Bottom => Top + Height;
-        public bool Sweeping => _highlights.Count > 0 || _hdrBrush != null;
+        public bool Sweeping => _highlights.Count > 0;
 
         public Row(LyricSurface owner, int index, CompositionDrawingSurface surface, Vector2 size,
             float height, float mainHeight, List<LyricSweep>? bands)
@@ -337,7 +348,7 @@ internal sealed class LyricSurface : IDisposable
             _brush = c.CreateSurfaceBrush(surface);
             _brush.Stretch = CompositionStretch.Fill;
             _text = MakeSprite(size);
-            if ((bands is { Count: > 0 } || owner._hdrWhite > 0) && height > mainHeight)
+            if (bands is { Count: > 0 } && height > mainHeight)
             {
                 // The subtitle shares the bitmap, but never participates in the word sweep.
                 _text.Clip = c.CreateInsetClip(0, 0, 0, size.Y - mainHeight - 6);
@@ -400,57 +411,13 @@ internal sealed class LyricSurface : IDisposable
             if (_hover != null) _hover.IsVisible = hover;
         }
 
-        // Only the current line gets an FP16 copy. Its clips are animated by Composition
-        // and share this surface, including after a pause, seek or media clock correction.
-        private void PrepareHdr()
-        {
-            float white = _owner._hdrWhite;
-            if (white <= 0 || _hdrBrush != null) return;
-            try
-            {
-                var pixels = _surface.Size;
-                _hdrSurface = _owner._graphics.CreateDrawingSurface(pixels,
-                    DirectXPixelFormat.R16G16B16A16Float, DirectXAlphaMode.Premultiplied);
-                using (var ds = CanvasComposition.CreateDrawingSession(_hdrSurface,
-                           new Rect(0, 0, pixels.Width, pixels.Height), 96 * _owner._density))
-                {
-                    ds.Clear(Colors.Transparent);
-                    float width = Math.Max(1, (_owner._width - _owner._inset * 2) / 1.045f);
-                    using var layout = new CanvasTextLayout(_owner._device, _owner._lyrics.Lines[Index].Text,
-                        _owner._main, width, 4096);
-                    using var ink = CanvasSolidColorBrush.CreateHdr(ds, new Vector4(white, white, white, 1));
-                    ds.DrawTextLayout(layout, 4, 4, ink);
-                }
-                _hdrBrush = _owner._compositor.CreateSurfaceBrush(_hdrSurface);
-                _hdrBrush.Stretch = CompositionStretch.Fill;
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                // An HDR display does not guarantee that this device supports FP16 drawing.
-                _owner._hdrWhite = 0;
-                ReleaseHdr();
-            }
-        }
-
-        private void ReleaseHdr()
-        {
-            if (_hdrBrush is not null) _text.Brush = _brush;
-            _hdrBrush?.Dispose();
-            _hdrSurface?.Dispose();
-            _hdrBrush = null;
-            _hdrSurface = null;
-        }
-
         public void Highlight(double ms, bool playing, bool motion)
         {
-            if (!motion && _highlights.Count > 0) EndHighlight();
-            PrepareHdr();
             if (!motion || _bands is not { Count: > 0 })
             {
-                if (_hdrBrush != null) _text.Brush = _hdrBrush;
+                if (_highlights.Count > 0) EndHighlight();
                 return;
             }
-            if (_hdrBrush != null) _text.Brush = _brush;
             _text.Opacity = 0.5f;
             var size = _text.Size;
             var c = _owner._compositor;
@@ -459,11 +426,10 @@ internal sealed class LyricSurface : IDisposable
                 var band = _bands[i];
                 if (i >= _highlights.Count)
                 {
-                    var layer = MakeSprite(size);
-                    if (_hdrBrush != null) layer.Brush = _hdrBrush;
+                    var lit = MakeSprite(size);
                     var clip = c.CreateInsetClip(0, band.Top + 4, size.X, Math.Max(0, size.Y - band.Top - band.Height - 4));
-                    layer.Clip = clip;
-                    _highlights.Add((layer, clip));
+                    lit.Clip = clip;
+                    _highlights.Add((lit, clip));
                 }
                 var mask = _highlights[i].Clip;
                 mask.StopAnimation("RightInset");
@@ -489,11 +455,11 @@ internal sealed class LyricSurface : IDisposable
             foreach (var (layer, mask) in _highlights)
             {
                 Root.Children.Remove(layer);
+                layer.Clip = null;
                 layer.Dispose();
                 mask.Dispose();
             }
             _highlights.Clear();
-            ReleaseHdr();
             _text.Opacity = 1;
         }
 

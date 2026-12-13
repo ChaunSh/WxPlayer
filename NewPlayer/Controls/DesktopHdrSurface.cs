@@ -1,11 +1,5 @@
-using System.Numerics;
 using Microsoft.Graphics.Canvas;
-using Microsoft.Graphics.Canvas.UI.Composition;
-using Microsoft.Graphics.DirectX;
-using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
-using Windows.Foundation;
 
 namespace NewPlayer.Controls;
 
@@ -15,12 +9,7 @@ internal sealed class DesktopHdrSurface : IDisposable
 {
     private readonly Grid _host;
     private readonly object _gate = new();
-    private CompositionGraphicsDevice? _graphics;
-    private CompositionDrawingSurface? _surface;
-    private CompositionSurfaceBrush? _brush;
-    private SpriteVisual? _visual;
-    private Rect _pixels;
-    private float _dpi;
+    private LyricSwapChain? _output;
     public LyricLuminance Light { get; }
 
     public DesktopHdrSurface(Grid host, LyricLuminance light)
@@ -29,20 +18,8 @@ internal sealed class DesktopHdrSurface : IDisposable
         Light = light;
         try
         {
-            double scale = host.XamlRoot.RasterizationScale;
-            _dpi = (float)(96 * scale);
-            var size = new Size(Math.Ceiling(host.ActualWidth * scale), Math.Ceiling(host.ActualHeight * scale));
-            _pixels = new(0, 0, size.Width, size.Height);
-            var compositor = ElementCompositionPreview.GetElementVisual(host).Compositor;
-            _graphics = CanvasComposition.CreateCompositionGraphicsDevice(compositor, CanvasDevice.GetSharedDevice());
-            _surface = _graphics.CreateDrawingSurface(size, DirectXPixelFormat.R16G16B16A16Float,
-                DirectXAlphaMode.Premultiplied);
-            _brush = compositor.CreateSurfaceBrush(_surface);
-            _brush.Stretch = CompositionStretch.Fill;
-            _visual = compositor.CreateSpriteVisual();
-            _visual.Size = new Vector2((float)host.ActualWidth, (float)host.ActualHeight);
-            _visual.Brush = _brush;
-            ElementCompositionPreview.SetElementChildVisual(host, _visual);
+            _output = new((float)host.ActualWidth, (float)host.ActualHeight, (float)(96 * host.XamlRoot.RasterizationScale));
+            _host.Children.Add(_output.Panel);
         }
         catch
         {
@@ -55,10 +32,9 @@ internal sealed class DesktopHdrSurface : IDisposable
     {
         lock (_gate)
         {
-            if (_surface == null) return false;
-            using var ds = CanvasComposition.CreateDrawingSession(_surface, _pixels, _dpi);
-            ds.Clear(Microsoft.UI.Colors.Transparent);
-            draw(ds, Light);
+            if (_output == null) return false;
+            using (var ds = _output.Begin()) draw(ds, Light);
+            _output.Present();
             return true;
         }
     }
@@ -67,12 +43,10 @@ internal sealed class DesktopHdrSurface : IDisposable
     {
         lock (_gate)
         {
-            ElementCompositionPreview.SetElementChildVisual(_host, null);
-            _visual?.Dispose();
-            _brush?.Dispose();
-            _surface?.Dispose();
-            _surface = null;
-            _graphics?.Dispose();
+            if (_output is null) return;
+            _host.Children.Remove(_output.Panel);
+            _output.Dispose();
+            _output = null;
         }
     }
 }

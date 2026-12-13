@@ -40,7 +40,7 @@ public class NeteaseUtils
     public static string GetDeviceId(string? imei = null, string? mac = null, string? androidId = null, string? localId = null)
     {
         if (string.IsNullOrEmpty(imei)) imei = "null";
-        if (string.IsNullOrEmpty(mac)) imei = "02:00:00:00:00:00";
+        if (string.IsNullOrEmpty(mac)) mac = "02:00:00:00:00:00";
         if (string.IsNullOrEmpty(androidId)) androidId = Guid.NewGuid().ToString("N").Substring(0, 16);
         if (string.IsNullOrEmpty(localId)) localId = "null";
 

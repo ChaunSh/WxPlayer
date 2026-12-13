@@ -14,11 +14,12 @@ using Windows.UI;
 namespace NewPlayer.Controls;
 
 /// <summary>Blur once per cover. Only the compositor moves the two tinted layers.</summary>
-public sealed class FluidCoverBackground : UserControl
+public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
 {
     private readonly Grid _host = new();
     private readonly Image _base = new() { Stretch = Stretch.Fill };
     private readonly Image _drift = new() { Stretch = Stretch.Fill, Opacity = 0.48 };
+    private CanvasRenderTarget? _hdrBitmap;
     private string? _requestedPath;
     private string? _displayedPath;
     private string? _loadingPath;
@@ -26,7 +27,16 @@ public sealed class FluidCoverBackground : UserControl
     private bool _enabled = true;
     private bool _playing;
     private bool _running;
+    private bool _externalRender;
     private int _generation;
+
+    CanvasBitmap? ILyricBackdrop.BlurredBitmap => _enabled ? _hdrBitmap : null;
+    event Action? ILyricBackdrop.BackdropChanged
+    {
+        add => _backdropChanged += value;
+        remove => _backdropChanged -= value;
+    }
+    private event Action? _backdropChanged;
 
     public FluidCoverBackground()
     {
@@ -64,7 +74,14 @@ public sealed class FluidCoverBackground : UserControl
     public bool IsFluidEnabled
     {
         get => _enabled;
-        set { if (_enabled != value) { _enabled = value; Refresh(); } }
+        set { if (_enabled != value) { _enabled = value; Refresh(); _backdropChanged?.Invoke(); } }
+    }
+
+    void ILyricBackdrop.SetExternalRender(bool external)
+    {
+        if (_externalRender == external) return;
+        _externalRender = external;
+        Refresh();
     }
 
     public void SetPlaying(bool playing)
@@ -94,6 +111,12 @@ public sealed class FluidCoverBackground : UserControl
         {
             _base.Source = _drift.Source = null;
             _displayedPath = null;
+            if (_hdrBitmap is not null)
+            {
+                _hdrBitmap.Dispose();
+                _hdrBitmap = null;
+                _backdropChanged?.Invoke();
+            }
         }
         if (!_visible || !_enabled || !IsLoaded)
         {
@@ -106,7 +129,7 @@ public sealed class FluidCoverBackground : UserControl
             _ = PrepareAsync(path, ++_generation);
         }
 
-        bool run = _visible && _enabled && IsLoaded && _playing && _displayedPath is not null && Motion.Enabled;
+        bool run = !_externalRender && _visible && _enabled && IsLoaded && _playing && _displayedPath is not null && Motion.Enabled;
         if (_running == run) return;
         _running = run;
         Rotate(_base, run, 0, 360, 56);
@@ -152,6 +175,13 @@ public sealed class FluidCoverBackground : UserControl
                 Source = saturation, BlurAmount = size * (13f / 144),
                 BorderMode = EffectBorderMode.Hard, Optimization = EffectOptimization.Quality
             };
+            var hdrTarget = new CanvasRenderTarget(device, size, size, 96,
+                Windows.Graphics.DirectX.DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
+            using (var ds = hdrTarget.CreateDrawingSession())
+            {
+                ds.Clear(Colors.Transparent);
+                ds.DrawImage(blur, area, area);
+            }
             var texture = new CanvasImageSource(device, size, size, 96);
             using (var ds = texture.CreateDrawingSession(Colors.Transparent))
             {
@@ -160,10 +190,18 @@ public sealed class FluidCoverBackground : UserControl
                     ds.EffectBufferPrecision = CanvasBufferPrecision.Precision16Float;
                 ds.DrawImage(blur, area, area);
             }
+            if (generation != _generation)
+            {
+                hdrTarget.Dispose();
+                return;
+            }
+            _hdrBitmap?.Dispose();
+            _hdrBitmap = hdrTarget;
             _base.Source = _drift.Source = texture;
             _displayedPath = path;
-            Motion.FadeIn(_base, 520);
+            if (!_externalRender) Motion.FadeIn(_base, 520);
             Refresh();
+            _backdropChanged?.Invoke();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

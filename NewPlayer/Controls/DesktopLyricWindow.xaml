@@ -84,7 +84,7 @@
             <!-- Win2D HotLyric Engine Surface (exact Padding 10,38,10,8) -->
             <canvas:CanvasAnimatedControl x:Name="LyricCanvas"
                                           Canvas.ZIndex="0"
-                                          ClearColor="Transparent"
+                                          ClearColor="#00000000"
                                           IsFixedTimeStep="True"
                                           Draw="LyricCanvas_Draw"
                                           Update="LyricCanvas_Update" />

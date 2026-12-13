@@ -25,6 +25,7 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Utils
         public override Task MapRequest(ApiHandlerOption option)
         {
             Request ??= new LoginAnnounceDeviceRequest();
+            ActualRequest = new LoginAnnounceDeviceActualRequest();
             option.Cookies["deviceId"] = NeteaseUtils.GetDeviceId(Request.Imei, Request.Mac, Request.AndroidId, Request.LocalId);
             option.Cookies["mobilename"] = Request.DeviceName;
             option.Cookies["os"] = Request.OS;

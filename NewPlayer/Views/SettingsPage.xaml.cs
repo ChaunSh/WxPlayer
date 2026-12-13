@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.Graphics.Canvas.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -18,10 +19,14 @@ public sealed partial class SettingsPage : Page
 {
     private const string FollowMainFontLabel = "（跟随主要字体）";
     private bool _loading;
+    private readonly LyricDisplay _hdrDisplay = new();
+    private LyricSwapChain? _preview;
 
     public SettingsPage()
     {
         InitializeComponent();
+        _hdrDisplay.Changed += DrawHdrPreview;
+        Unloaded += (_, _) => _hdrDisplay.Dispose();
         Loaded += SettingsPage_Loaded;
     }
 
@@ -56,6 +61,7 @@ public sealed partial class SettingsPage : Page
         PanelLyricCommon.Visibility = SettingsTabs.SelectedItem == TabLyricCommon ? Visibility.Visible : Visibility.Collapsed;
         PanelLyricStyle.Visibility = SettingsTabs.SelectedItem == TabLyricStyle ? Visibility.Visible : Visibility.Collapsed;
         PanelNetwork.Visibility = SettingsTabs.SelectedItem == TabNetwork ? Visibility.Visible : Visibility.Collapsed;
+        if (IsLoaded) RefreshHdrPreview();
     }
 
     private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
@@ -78,6 +84,7 @@ public sealed partial class SettingsPage : Page
             HdrLyricsToggle.IsOn = s.EnableHdrLyrics;
             HdrNits.Value = Math.Clamp(s.HdrLyricNits, 100, 2000);
             HdrNitsRow.Visibility = s.EnableHdrLyrics ? Visibility.Visible : Visibility.Collapsed;
+            RefreshHdrPreview();
             SwMinToTray.IsOn = s.MinimizeToTrayOnClose;
             SwGlobalHotkeys.IsOn = s.EnableGlobalHotkeys;
 
@@ -423,11 +430,65 @@ public sealed partial class SettingsPage : Page
         AppServices.Settings.SaveSettings();
     }
 
+    private void RefreshHdrPreview()
+    {
+        var settings = AppServices.Settings.Settings;
+        if (App.MainWindowInstance is not { } window) return;
+        _hdrDisplay.Configure(window.AppWindow.Id, settings.EnableHdrLyrics &&
+            PanelGeneral.Visibility == Visibility.Visible, settings.HdrLyricNits);
+    }
+
+    private void DrawHdrPreview()
+    {
+        if (_preview is not null)
+        {
+            HdrPreview.Children.Remove(_preview.Panel);
+            _preview.Dispose();
+            _preview = null;
+        }
+        HdrStatus.Text = _hdrDisplay.Status;
+        HdrPreviewRow.Visibility = HdrStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var light = _hdrDisplay.Light;
+        HdrPreview.Visibility = light.IsHdr ? Visibility.Visible : Visibility.Collapsed;
+        if (!light.IsHdr || !IsLoaded) return;
+        try
+        {
+            _preview = new(148, 42, (float)(96 * XamlRoot.RasterizationScale));
+            HdrPreview.Children.Add(_preview.Panel);
+            using (var ds = _preview.Begin())
+            using (var bg = Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush.CreateHdr(ds,
+                LyricLuminance.LinearColor(0x20, 0x21, 0x24, 255, light.PaperWhite)))
+            using (var font = new CanvasTextFormat
+            {
+                FontSize = 17, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                HorizontalAlignment = CanvasHorizontalAlignment.Center, VerticalAlignment = CanvasVerticalAlignment.Center
+            })
+            {
+                ds.FillRectangle(0, 0, 148, 42, bg);
+                void Sample(string label, int x, float level)
+                {
+                    using var layout = new CanvasTextLayout(ds, label, font, 74, 42);
+                    using var glyphs = CanvasGeometry.CreateText(layout);
+                    LyricInk.DrawHdr(ds, glyphs, x, 0, new(level, level, level, 1));
+                }
+                Sample("SDR", 0, light.PaperWhite);
+                Sample("HDR", 74, light.Highlight);
+            }
+            _preview.Present();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            HdrStatus.Text = $"HDR 预览创建失败（0x{ex.HResult:X8}）。";
+            HdrPreview.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void HdrLyricsToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loading || !IsLoaded) return;
         HdrNitsRow.Visibility = HdrLyricsToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         AppServices.Settings.Settings.EnableHdrLyrics = HdrLyricsToggle.IsOn;
+        RefreshHdrPreview();
         AppServices.Settings.SaveSettings();
     }
 
@@ -439,6 +500,7 @@ public sealed partial class SettingsPage : Page
         if (sender.Value != nits) sender.Value = nits;
         if (settings.HdrLyricNits == nits) return;
         settings.HdrLyricNits = nits;
+        RefreshHdrPreview();
         AppServices.Settings.SaveSettings();
     }
 
