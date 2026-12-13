@@ -1024,22 +1024,28 @@ public sealed class NeteaseService
 
     public async Task<ParsedLyrics> GetLyricsAsync(string songId, bool cachedOnly = false, CancellationToken ct = default)
     {
+        var (lyrics, _) = await TryGetLyricsAsync(songId, cachedOnly, ct);
+        return lyrics;
+    }
+
+    public async Task<(ParsedLyrics Lyrics, bool Success)> TryGetLyricsAsync(string songId, bool cachedOnly = false, CancellationToken ct = default)
+    {
         ct.ThrowIfCancellationRequested();
         if (_cache.TryReadCachedLyrics<CachedLyricDto>(songId) is { } cachedDto)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                return LyricParser.Parse(cachedDto.Lrc, cachedDto.Tlyric, cachedDto.Romalrc, cachedDto.Yrc, cachedDto.Ytlrc, cachedDto.Yromalrc);
+                return (LyricParser.Parse(cachedDto.Lrc, cachedDto.Tlyric, cachedDto.Romalrc, cachedDto.Yrc, cachedDto.Ytlrc, cachedDto.Yromalrc), true);
             }
             catch { }
         }
 
-        if (cachedOnly) return ParsedLyrics.Empty;
+        if (cachedOnly) return (ParsedLyrics.Empty, true);
         var res = await _api.RequestAsync(NeteaseApis.LyricApi, new LyricRequest { Id = songId }, ct);
         ct.ThrowIfCancellationRequested();
         if (!res.IsSuccess || res.Value is null)
-            return ParsedLyrics.Empty;
+            return (ParsedLyrics.Empty, false);
 
         var v = res.Value;
         var dto = new CachedLyricDto
@@ -1053,7 +1059,7 @@ public sealed class NeteaseService
         };
         _cache.SaveCachedLyrics(songId, dto);
         ct.ThrowIfCancellationRequested();
-        return LyricParser.Parse(dto.Lrc, dto.Tlyric, dto.Romalrc, dto.Yrc, dto.Ytlrc, dto.Yromalrc);
+        return (LyricParser.Parse(dto.Lrc, dto.Tlyric, dto.Romalrc, dto.Yrc, dto.Ytlrc, dto.Yromalrc), true);
     }
 
     private static TrackItem MapSong(EmittedSongDto s) => MapSong(s, null);

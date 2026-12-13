@@ -43,7 +43,8 @@ public sealed partial class TrackRow : UserControl
             Duration.Text = value.DurationText;
             Badge.Visibility = value.IsVip || value.IsCloudTrack ? Visibility.Visible : Visibility.Collapsed;
             BadgeText.Text = value.IsCloudTrack ? "云盘" : "VIP";
-            Cover.Source = new BitmapImage { DecodePixelWidth = 100, UriSource = new Uri(value.CoverThumb) };
+            Cover.Source = null;
+            ImageLoader.Load(Cover, value.CoverThumb, 100);
             BindCredits();
             UpdateActions();
         }

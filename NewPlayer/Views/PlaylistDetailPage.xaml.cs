@@ -240,7 +240,7 @@ public sealed partial class PlaylistDetailPage : Page
             DescriptionText.Text = args.Subtitle;
             ResetDescription();
             if (!string.IsNullOrWhiteSpace(args.CoverUrl))
-                CoverImage.Source = new BitmapImage(new Uri(ImageUrlHelper.Resize(args.CoverUrl, 600)));
+                ImageLoader.Load(CoverImage, ImageUrlHelper.Resize(args.CoverUrl, 600));
             _ = LoadDetailAsync(args);
         }
     }
@@ -267,7 +267,7 @@ public sealed partial class PlaylistDetailPage : Page
                     DescriptionText.Text = info.Description;
                     MetaText.Text = $"专辑 · {info.PublishYear} · {tracks.Count} 首歌曲";
                     if (!string.IsNullOrWhiteSpace(info.CoverUrl) && info.CoverUrl != args.CoverUrl)
-                        CoverImage.Source = new BitmapImage(new Uri(ImageUrlHelper.Resize(info.CoverUrl, 600)));
+                        ImageLoader.Load(CoverImage, ImageUrlHelper.Resize(info.CoverUrl, 600));
                 }
             }
             else if (args.Kind == "daily")
@@ -302,7 +302,7 @@ public sealed partial class PlaylistDetailPage : Page
                         .Where(text => !string.IsNullOrWhiteSpace(text)));
                     DescriptionText.Text = info.Description;
                     if (!string.IsNullOrWhiteSpace(info.CoverUrl) && info.CoverUrl != args.CoverUrl)
-                        CoverImage.Source = new BitmapImage(new Uri(ImageUrlHelper.Resize(info.CoverUrl, 600)));
+                        ImageLoader.Load(CoverImage, ImageUrlHelper.Resize(info.CoverUrl, 600));
                     ApplyPlaylistHeader(info);
                 }
             }

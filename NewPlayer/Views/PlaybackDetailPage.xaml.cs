@@ -183,7 +183,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         FluidBg.SetCoverImagePath(path);
         var uri = new Uri(path ?? ImageUrlHelper.PlaceholderUri);
         if ((BigCoverImage.Source as BitmapImage)?.UriSource != uri)
-            BigCoverImage.Source = new BitmapImage(uri);
+            ImageLoader.Load(BigCoverImage, uri.AbsoluteUri);
     }
 
     private void FollowButton_Click(object sender, RoutedEventArgs e) => LyricCanvas.FollowPlayback();

@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "1.2.5",
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "1.2.6",
     [string]$NugetSource = ""
 )
 

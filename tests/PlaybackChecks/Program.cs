@@ -283,13 +283,13 @@ try
     var snapshot = JsonFile.Read<QueueSnapshot>(path, opts)!;
     Check(snapshot.Tracks.Count == 500 && snapshot.CurrentIndex == 123 && snapshot.Tracks[499].Credits[0] == singer,
         "Large Unicode playback queue round trip");
-    JsonFile.Write(path, new AppSettings { EnableHdrLyrics = true, HdrLyricNits = 950 }, opts);
+    JsonFile.Write(path, new AppSettings { EnableHdrLyrics = true, HdrLyricNits = 950, AudioBufferSeconds = 6, PreloadNextTrack = false }, opts);
     try { JsonFile.Write(path, double.NaN); } catch (ArgumentException) { }
-    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: true, HdrLyricNits: 950 }
+    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: true, HdrLyricNits: 950, AudioBufferSeconds: 6, PreloadNextTrack: false }
         && scratch.GetFiles().Length == 1, "A failed write must preserve settings and remove temporary file");
     File.WriteAllText(path, "{}", System.Text.Encoding.UTF8);
-    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: false, HdrLyricNits: 600 }, "Default settings and UTF-8 BOM");
-    Console.WriteLine("PASS  Streamed queue, settings persistence, interrupted write and HDR defaults");
+    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: false, HdrLyricNits: 600, AudioBufferSeconds: 3, PreloadNextTrack: true }, "Default settings and UTF-8 BOM");
+    Console.WriteLine("PASS  Streamed queue, settings persistence, interrupted write, HDR and buffer defaults");
 }
 finally
 {

@@ -81,6 +81,8 @@ public sealed partial class SettingsPage : Page
             LyricScalePercentText.Text = $"{(int)LyricScaleSlider.Value}%";
             LyricScaleSliderRow.Visibility = s.PlayerLyricScaleMode == "Custom" ? Visibility.Visible : Visibility.Collapsed;
             SwFluidBg.IsOn = s.EnableFluidBackground;
+            AudioBufferSecondsBox.Value = Math.Clamp(s.AudioBufferSeconds, 0, 15);
+            SwPreloadNext.IsOn = s.PreloadNextTrack;
             HdrLyricsToggle.IsOn = s.EnableHdrLyrics;
             HdrNits.Value = Math.Clamp(s.HdrLyricNits, 100, 2000);
             HdrNitsRow.Visibility = s.EnableHdrLyrics ? Visibility.Visible : Visibility.Collapsed;
@@ -501,6 +503,24 @@ public sealed partial class SettingsPage : Page
         if (settings.HdrLyricNits == nits) return;
         settings.HdrLyricNits = nits;
         RefreshHdrPreview();
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void AudioBufferSeconds_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_loading || !IsLoaded) return;
+        var settings = AppServices.Settings.Settings;
+        int sec = Math.Clamp(double.IsFinite(args.NewValue) ? (int)Math.Round(args.NewValue) : settings.AudioBufferSeconds, 0, 15);
+        if (sender.Value != sec) sender.Value = sec;
+        if (settings.AudioBufferSeconds == sec) return;
+        settings.AudioBufferSeconds = sec;
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void PreloadNextToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        AppServices.Settings.Settings.PreloadNextTrack = SwPreloadNext.IsOn;
         AppServices.Settings.SaveSettings();
     }
 

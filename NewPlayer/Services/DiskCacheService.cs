@@ -11,11 +11,13 @@ public sealed class DiskCacheService
 {
     private readonly SettingsService _settings;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly HttpClient _preloadHttp = new() { Timeout = TimeSpan.FromMinutes(3) };
     private int _pendingChecks;
 
     public string CacheRoot { get; }
     public string CoversDir => Path.Combine(CacheRoot, "Covers");
     public string LyricsDir => Path.Combine(CacheRoot, "Lyrics");
+    public string PreloadDir => Path.Combine(CacheRoot, "Preload");
 
     public DiskCacheService(SettingsService settings)
     {
@@ -23,6 +25,7 @@ public sealed class DiskCacheService
         CacheRoot = Path.Combine(settings.DataDirectory, "Cache");
         Directory.CreateDirectory(CoversDir);
         Directory.CreateDirectory(LyricsDir);
+        Directory.CreateDirectory(PreloadDir);
     }
 
     public async Task<string?> GetOrFetchCoverPathAsync(string? url, int paramSize = 400, CancellationToken ct = default)
@@ -95,10 +98,87 @@ public sealed class DiskCacheService
         catch { }
     }
 
+    public string? GetPreloadedAudioPath(string songId, string quality)
+    {
+        var prefix = $"{Sanitize(songId)}_{Sanitize(quality)}.";
+        if (!Directory.Exists(PreloadDir)) return null;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(PreloadDir, prefix + "*"))
+            {
+                if (file.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) continue;
+                var info = new FileInfo(file);
+                if (info.Exists && info.Length > 4096)
+                {
+                    try { File.SetLastAccessTimeUtc(file, DateTime.UtcNow); } catch { }
+                    return file;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    public async Task<string?> PreloadAudioAsync(string songId, string quality, string url, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(songId) || string.IsNullOrWhiteSpace(url)) return null;
+        if (GetPreloadedAudioPath(songId, quality) is { } existing) return existing;
+
+        string ext = ".audio";
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            var pathExt = Path.GetExtension(uri.AbsolutePath);
+            if (!string.IsNullOrWhiteSpace(pathExt) && pathExt.Length <= 6) ext = pathExt.ToLowerInvariant();
+        }
+        var target = Path.Combine(PreloadDir, $"{Sanitize(songId)}_{Sanitize(quality)}{ext}");
+        var temporary = Path.Combine(PreloadDir, $"{Path.GetRandomFileName()}.part");
+        try
+        {
+            using var response = await _preloadHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                             FileShare.None, 65536, FileOptions.Asynchronous))
+            {
+                await response.Content.CopyToAsync(output, ct).ConfigureAwait(false);
+                if (output.Position < 4096) throw new InvalidDataException("Audio stream too small");
+            }
+            ct.ThrowIfCancellationRequested();
+            if (File.Exists(target)) File.Delete(temporary);
+            else File.Move(temporary, target);
+            TrimPreloadFiles(target);
+            ScheduleSizeCheck();
+            return target;
+        }
+        catch
+        {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            return !ct.IsCancellationRequested && File.Exists(target) ? target : null;
+        }
+    }
+
+    private void TrimPreloadFiles(string keepPath)
+    {
+        try
+        {
+            var files = new DirectoryInfo(PreloadDir)
+                .EnumerateFiles()
+                .Where(f => !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(f => f.LastAccessTimeUtc)
+                .ToList();
+            // Keep up to 3 recent preloaded tracks (current + next + spare)
+            foreach (var old in files.Skip(3))
+            {
+                if (string.Equals(old.FullName, keepPath, StringComparison.OrdinalIgnoreCase)) continue;
+                try { old.Delete(); } catch { }
+            }
+        }
+        catch { }
+    }
+
     public long GetTotalCacheBytes()
     {
         long total = 0;
-        foreach (var dir in new[] { CoversDir, LyricsDir })
+        foreach (var dir in new[] { CoversDir, LyricsDir, PreloadDir })
         {
             if (!Directory.Exists(dir)) continue;
             // Read sizes directly from the directory entries without allocating a path per file.
@@ -113,7 +193,7 @@ public sealed class DiskCacheService
 
     public void ClearAll()
     {
-        foreach (var dir in new[] { CoversDir, LyricsDir })
+        foreach (var dir in new[] { CoversDir, LyricsDir, PreloadDir })
         {
             if (!Directory.Exists(dir)) continue;
             foreach (var f in Directory.EnumerateFiles(dir))

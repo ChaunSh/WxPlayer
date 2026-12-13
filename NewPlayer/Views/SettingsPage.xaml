@@ -106,6 +106,32 @@
                         </Grid>
                     </Border>
 
+                    <!-- Playback Buffering & Next-Track Preload -->
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="播放缓冲时间（秒）" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="弱网环境下起播前先缓冲音频以减少卡顿，设为 0 则立即播放（已预加载歌曲无需等待）"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <NumberBox x:Name="AudioBufferSecondsBox" Grid.Column="1" Width="136" Minimum="0" Maximum="15"
+                                           SmallChange="1" LargeChange="3" SpinButtonPlacementMode="Inline"
+                                           AutomationProperties.Name="播放缓冲时间（秒）" ValueChanged="AudioBufferSeconds_ValueChanged" />
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="预加载下一首歌曲" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="播放时后台预加载下一首的音频、封面与歌词，切歌更流畅"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SwPreloadNext" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="PreloadNextToggle_Toggled" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Fullscreen Lyric Size (Auto / Relative Percentage) -->
                     <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
                         <StackPanel Spacing="12">

@@ -9,6 +9,8 @@ public sealed class AppSettings
     public double Volume { get; set; } = 0.75;
     public PlaybackMode PlaybackMode { get; set; } = PlaybackMode.RepeatAll;
     public string AudioDeviceId { get; set; } = string.Empty;
+    public int AudioBufferSeconds { get; set; } = 3; // 0 ~ 15 seconds pre-buffer for poor networks
+    public bool PreloadNextTrack { get; set; } = true;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = true;
     public bool ShowTranslationInPlayer { get; set; } = true;
