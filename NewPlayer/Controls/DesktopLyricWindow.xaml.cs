@@ -664,7 +664,11 @@ public sealed partial class DesktopLyricWindow : WindowEx
         }
         _secondaryIsTranslation = secIsTrans;
 
-        double playProgress = activeLine is not null ? ComputeKaraokeProgress(activeLine, posMs) : 0.0;
+        double playProgress = activeLine?.HighlightProgress(posMs) ?? 0;
+        // Long LRC lines still pan horizontally even though the full line lights up at once.
+        double panProgress = activeLine is { HasTimedWords: false }
+            ? Math.Clamp((posMs - activeLine.StartMs) / (double)Math.Max(300, activeLine.DurationMs), 0, 1)
+            : playProgress;
 
         double animDuration = cfg.ScrollAnimationMode switch
         {
@@ -774,7 +778,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
                 double secPlay = _secondaryIsTranslation ? playProgress : 0.0;
                 DrawLineClassic(ds, _secondaryGeom, width, secH, cfg.Alignment, secPlay, 1.0,
                     cfg.KaraokeEnabled && _secondaryIsTranslation, lowFps,
-                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor);
+                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, _secondaryIsTranslation ? panProgress : 0);
             }
 
             if (_mainGeom is not null)
@@ -782,7 +786,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
                 ds.Transform = baseMatrix * Matrix3x2.CreateTranslation(0, (float)(moveProgress * mainH));
                 DrawLineClassic(ds, _mainGeom, width, mainH, cfg.Alignment, playProgress, easedScale,
                     cfg.KaraokeEnabled, lowFps,
-                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor);
+                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, panProgress);
             }
 
             ds.Transform = Matrix3x2.Identity;
@@ -846,7 +850,8 @@ public sealed partial class DesktopLyricWindow : WindowEx
         Color fillColor2,
         Color strokeColor1,
         Color strokeColor2,
-        Color glowColor)
+        Color glowColor,
+        double? panProgress = null)
     {
         double scale = (1.0 - ShowInitScale) * scaleProgress + ShowInitScale;
         double textW = geom.Bounds.Width;
@@ -866,7 +871,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         else
         {
             double bias = Math.Clamp((textW / containerWidth) / 3.0 * 0.15 + 1.0, 0.0, 1.3);
-            offsetX = -(textW - containerWidth) * Math.Clamp(playProgress * bias, 0.0, 1.0);
+            offsetX = -(textW - containerWidth) * Math.Clamp((panProgress ?? playProgress) * bias, 0.0, 1.0);
         }
 
         double offsetY = Math.Max(0, (containerHeight - textH * scale) * 0.5);
@@ -937,32 +942,6 @@ public sealed partial class DesktopLyricWindow : WindowEx
         }
 
         ds.Transform = prev;
-    }
-
-    private static double ComputeKaraokeProgress(LyricLine line, long posMs)
-    {
-        if (line.HasSyllables && line.Text.Length > 0)
-        {
-            int totalChars = line.Syllables.Sum(s => s.Text.Length);
-            if (totalChars > 0)
-            {
-                double completed = 0;
-                foreach (var syl in line.Syllables)
-                {
-                    int len = syl.Text.Length;
-                    if (len <= 0) continue;
-                    if (posMs >= syl.EndMs) completed += len;
-                    else if (posMs > syl.StartMs && syl.DurationMs > 0)
-                    {
-                        completed += len * ((posMs - syl.StartMs) / (double)syl.DurationMs);
-                        break;
-                    }
-                    else break;
-                }
-                return Math.Clamp(completed / totalChars, 0.0, 1.0);
-            }
-        }
-        return Math.Clamp((posMs - line.StartMs) / (double)Math.Max(300, line.DurationMs), 0.0, 1.0);
     }
 
     private static double EaseOutExponential(double t, double exponent)

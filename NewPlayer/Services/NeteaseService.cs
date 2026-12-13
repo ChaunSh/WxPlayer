@@ -28,6 +28,8 @@ public sealed class NeteaseService
     private readonly SettingsService _settings;
     private readonly DiskCacheService _cache;
     private readonly NeteaseCloudMusicApiHandler _api;
+    private HttpClient _uploadClient = null!;
+    private string? _currentProxy;
     private readonly SemaphoreSlim _anonGate = new(1, 1);
 
     public UserProfileInfo? CurrentUser { get; private set; }
@@ -72,17 +74,22 @@ public sealed class NeteaseService
             _api.Option.AdditionalParameters = new AdditionalParameters();
         }
 
+        // Reuse the connection pool when playback or appearance preferences change.
+        string? proxy = s.ProxyUrl?.Trim();
+        if (_uploadClient is not null && _currentProxy == proxy) return;
         var handler = new HttpClientHandler
         {
             UseCookies = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
         };
-        if (!string.IsNullOrWhiteSpace(s.ProxyUrl))
+        if (!string.IsNullOrWhiteSpace(proxy))
         {
             handler.UseProxy = true;
-            handler.Proxy = new WebProxy(s.ProxyUrl.Trim());
+            handler.Proxy = new WebProxy(proxy);
         }
+        _currentProxy = proxy;
         _api.HttpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        _uploadClient = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(30) };
     }
 
     private void PersistCookies() => _settings.SaveSessionCookies(_api.Option.Cookies);
@@ -142,38 +149,24 @@ public sealed class NeteaseService
         }
     }
 
-    public async Task<(bool Ok, string? Unikey, string? Error)> CreateQrKeyAsync()
+    public async Task<(bool Ok, string? Unikey, string? Error)> CreateQrKeyAsync(CancellationToken ct)
     {
-        var res = await _api.RequestAsync(NeteaseApis.LoginQrCodeUnikeyApi, new LoginQrCodeUnikeyRequest());
+        var res = await _api.RequestAsync(NeteaseApis.LoginQrCodeUnikeyApi, new LoginQrCodeUnikeyRequest(), ct);
+        ct.ThrowIfCancellationRequested();
         PersistCookies();
         return res.Match(
             ok => (true, ok.Unikey, (string?)null),
             err => (false, (string?)null, err.Message));
     }
 
-    public async Task<(int Code, string? Message)> CheckQrStatusAsync(string unikey)
+    public async Task<(int Code, string? Message)> CheckQrStatusAsync(string unikey, CancellationToken ct)
     {
-        var res = await _api.RequestAsync(NeteaseApis.LoginQrCodeCheckApi, new LoginQrCodeCheckRequest { Unikey = unikey });
+        var res = await _api.RequestAsync(NeteaseApis.LoginQrCodeCheckApi, new LoginQrCodeCheckRequest { Unikey = unikey }, ct);
+        ct.ThrowIfCancellationRequested();
         PersistCookies();
         return res.Match(
             ok => (ok.Code, ok.Message),
             err => (err.ErrorCode, err.Message));
-    }
-
-    public async Task<(bool Ok, string? Error)> LoginWithCellphoneAsync(string phone, string password, string countryCode = "86")
-    {
-        var res = await _api.RequestAsync(NeteaseApis.LoginCellphoneApi, new LoginCellphoneRequest
-        {
-            Cellphone = phone.Trim(),
-            Password = password,
-            CountryCode = string.IsNullOrWhiteSpace(countryCode) ? "86" : countryCode.Trim()
-        });
-        PersistCookies();
-        if (res.IsError)
-            return (false, res.Error?.Message ?? "登录失败");
-
-        await RefreshLoginStatusAsync();
-        return (IsLoggedIn, IsLoggedIn ? null : "未获取到有效账号信息");
     }
 
     public async Task<bool> RefreshLoginStatusAsync()
@@ -377,16 +370,14 @@ public sealed class NeteaseService
                                 cover = ap.GetString() ?? string.Empty;
                         }
 
-                        var artists = new List<string>();
-                        string primaryArtistId = string.Empty;
+                        var artists = new List<ArtistCredit>();
                         if (song.TryGetProperty("artists", out var arArr) && arArr.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var a in arArr.EnumerateArray())
                             {
                                 var an = a.TryGetProperty("name", out var ane) ? ane.GetString() : null;
-                                if (!string.IsNullOrEmpty(an)) artists.Add(an);
-                                if (string.IsNullOrEmpty(primaryArtistId) && a.TryGetProperty("id", out var aide))
-                                    primaryArtistId = aide.ToString();
+                                if (!string.IsNullOrWhiteSpace(an))
+                                    artists.Add(new ArtistCredit(a.TryGetProperty("id", out var aid) ? aid.ToString() : "", an));
                             }
                         }
 
@@ -396,8 +387,7 @@ public sealed class NeteaseService
                             {
                                 Id = id,
                                 Name = name,
-                                Artists = string.Join(" / ", artists),
-                                PrimaryArtistId = primaryArtistId,
+                                Credits = artists.ToArray(),
                                 AlbumName = albumName,
                                 AlbumId = albumId,
                                 CoverUrl = cover,
@@ -426,6 +416,7 @@ public sealed class NeteaseService
                 Name = a.Name ?? string.Empty,
                 CoverUrl = a.PictureUrl ?? string.Empty,
                 ArtistName = string.Join(" / ", a.Artists?.Select(x => x.Name).Where(n => !string.IsNullOrEmpty(n)) ?? []),
+                Credits = a.Artists?.Where(x => !string.IsNullOrWhiteSpace(x.Name)).Select(x => new ArtistCredit(x.Id ?? "", x.Name!)).ToArray() ?? [],
                 ArtistId = a.Artists?.FirstOrDefault()?.Id ?? string.Empty,
                 PublishTimeMs = a.PublishTime,
                 TrackCount = (int)a.Size
@@ -468,7 +459,7 @@ public sealed class NeteaseService
                 IsAnonymous = false
             };
         }
-        return CurrentUser;
+        return CurrentUser?.UserId == userId ? CurrentUser : null;
     }
 
     public async Task<(bool Ok, string? Error)> CreatePlaylistAsync(string name, bool isPrivate)
@@ -488,6 +479,15 @@ public sealed class NeteaseService
         return (false, res.Error?.Message ?? "创建歌单失败");
     }
 
+    public async Task<bool> SetPlaylistSubscriptionAsync(string id, bool subscribe)
+    {
+        if (!IsLoggedIn) return false;
+        var result = await _api.RequestAsync(NeteaseApis.PlaylistSubscribeApi,
+            new PlaylistSubscribeRequest { PlaylistId = id, IsSubscribe = subscribe });
+        if (result.IsSuccess) UserPlaylistsChanged?.Invoke();
+        return result.IsSuccess;
+    }
+
     public async Task<List<PlaylistSummary>> GetToplistsAsync()
     {
         var res = await _api.RequestAsync(NeteaseApis.ToplistApi, new ToplistRequest());
@@ -499,9 +499,14 @@ public sealed class NeteaseService
     public async Task<List<PlaylistSummary>> GetUserPlaylistsAsync()
     {
         if (!IsLoggedIn || CurrentUser is null) return [];
+        return await GetPlaylistsForUserAsync(CurrentUser.UserId);
+    }
+
+    public async Task<List<PlaylistSummary>> GetPlaylistsForUserAsync(string userId)
+    {
         var res = await _api.RequestAsync(NeteaseApis.UserPlaylistApi, new UserPlaylistRequest
         {
-            Uid = CurrentUser.UserId,
+            Uid = userId,
             Limit = 200,
             Offset = 0
         });
@@ -510,13 +515,13 @@ public sealed class NeteaseService
             var result = list.Select((p, idx) =>
             {
                 var item = MapPlaylist(p);
-                item.IsOwned = p.Creator?.UserId == CurrentUser.UserId;
+                item.IsOwned = p.Creator?.UserId == userId;
                 item.IsLikedSongs = idx == 0 && item.IsOwned;
                 return item;
             }).ToList();
 
             var liked = result.FirstOrDefault(x => x.IsLikedSongs);
-            if (liked is not null) LikedSongsPlaylistId = liked.Id;
+            if (liked is not null && userId == CurrentUser?.UserId) LikedSongsPlaylistId = liked.Id;
             return result;
         }
         return [];
@@ -530,6 +535,11 @@ public sealed class NeteaseService
 
         var pl = res.Value.Playlist;
         var summary = MapPlaylist(pl);
+        summary.IsChart = !string.IsNullOrWhiteSpace(pl.ToplistType) || pl.SpecialType == 10;
+        summary.TitleImageUrl = pl.TitleImageUrl;
+        summary.SharedUsers = pl.SharedUsers?.Where(u => !string.IsNullOrWhiteSpace(u?.UserId) &&
+                !string.IsNullOrWhiteSpace(u.Nickname) && u.UserId != summary.CreatorId)
+            .Select(u => new UserProfileInfo { UserId = u.UserId!, Nickname = u.Nickname! }).ToArray() ?? [];
         var ids = pl.TrackIds?.Select(t => t.Id).Where(id => !string.IsNullOrWhiteSpace(id)).ToList() ?? [];
         if (ids.Count == 0) return (summary, []);
 
@@ -566,6 +576,7 @@ public sealed class NeteaseService
             Name = a.Name ?? string.Empty,
             CoverUrl = a.PictureUrl ?? string.Empty,
             ArtistName = string.Join(" / ", a.Artists?.Select(x => x.Name).Where(n => !string.IsNullOrEmpty(n)) ?? []),
+            Credits = a.Artists?.Where(x => !string.IsNullOrWhiteSpace(x.Name)).Select(x => new ArtistCredit(x.Id ?? "", x.Name!)).ToArray() ?? [],
             ArtistId = a.Artists?.FirstOrDefault()?.Id ?? string.Empty,
             PublishTimeMs = a.PublishTime,
             TrackCount = (int)a.Size,
@@ -577,6 +588,7 @@ public sealed class NeteaseService
             var t = MapSong(s);
             if (string.IsNullOrEmpty(t.CoverUrl)) t.CoverUrl = summary.CoverUrl;
             if (string.IsNullOrEmpty(t.AlbumName)) t.AlbumName = summary.Name;
+            if (string.IsNullOrEmpty(t.AlbumId)) t.AlbumId = summary.Id;
             return t;
         }).ToList() ?? []);
 
@@ -591,18 +603,18 @@ public sealed class NeteaseService
 
         ArtistSummary? info = null;
         var songs = new List<TrackItem>();
-        if (detailTask.Result.IsSuccess && detailTask.Result.Value?.Artist is { } art)
+        if (detailTask.Result.IsSuccess && (detailTask.Result.Value?.Artist ?? detailTask.Result.Value?.Data?.Artist) is { } art)
         {
             info = new ArtistSummary
             {
                 Id = art.Id ?? artistId,
                 Name = art.Name ?? string.Empty,
-                AvatarUrl = art.PicUrl ?? art.Img1v1Url ?? string.Empty,
+                AvatarUrl = art.PicUrl ?? art.Img1v1Url ?? art.Cover ?? string.Empty,
                 MusicCount = art.MusicSize,
                 AlbumCount = art.AlbumSize,
                 BriefDesc = art.BriefDesc ?? string.Empty
             };
-            if (detailTask.Result.Value.HotSongs is { Length: > 0 } hot)
+            if (detailTask.Result.Value?.HotSongs is { Length: > 0 } hot)
                 songs = AssignIndices(hot.Select(MapSong).ToList());
         }
 
@@ -624,22 +636,51 @@ public sealed class NeteaseService
         return (info, songs, albums);
     }
 
-    public async Task<SearchResultsBundle> SearchAsync(string keyword, int limit = 30)
+    public async Task<string[]> GetSearchSuggestionsAsync(string keyword, CancellationToken ct)
+    {
+        var response = await _api.RequestAsync(NeteaseApis.SearchSuggestionApi,
+            new SearchSuggestionRequest { Keyword = keyword }, ct);
+        return response.Value?.Result?.AllMatch?.Select(s => s.Keyword).OfType<string>()
+            .Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().Take(8).ToArray() ?? [];
+    }
+
+    public async Task<string[]> GetTrendingSearchesAsync()
+    {
+        try
+        {
+            using var response = await _api.HttpClient.GetAsync("https://music.163.com/api/search/hot?type=1111");
+            if (!response.IsSuccessStatusCode) return [];
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            if (!doc.RootElement.TryGetProperty("result", out var result) ||
+                !result.TryGetProperty("hots", out var entries) || entries.ValueKind != JsonValueKind.Array) return [];
+            return entries.EnumerateArray().Select(item => item.TryGetProperty("first", out var word) ? word.GetString() : null)
+                .OfType<string>().Where(word => !string.IsNullOrWhiteSpace(word)).Distinct().Take(12).ToArray();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            return [];
+        }
+    }
+
+    public async Task<SearchResultsBundle> SearchAsync(string keyword, int limit = 30, CancellationToken ct = default)
     {
         var bundle = new SearchResultsBundle();
         if (string.IsNullOrWhiteSpace(keyword)) return bundle;
 
         var songTask = _api.RequestAsync<SearchSongResponse, SearchRequest, SearchResponse, HyPlayer.NeteaseApi.Bases.ErrorResultBase, SearchActualRequest>(
-            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Song, Limit = limit });
+            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Song, Limit = limit }, ct);
         var plTask = _api.RequestAsync<SearchPlaylistResponse, SearchRequest, SearchResponse, HyPlayer.NeteaseApi.Bases.ErrorResultBase, SearchActualRequest>(
-            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Playlist, Limit = 16 });
+            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Playlist, Limit = 16 }, ct);
         var albTask = _api.RequestAsync<SearchAlbumResponse, SearchRequest, SearchResponse, HyPlayer.NeteaseApi.Bases.ErrorResultBase, SearchActualRequest>(
-            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Album, Limit = 16 });
+            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Album, Limit = 16 }, ct);
         var artTask = _api.RequestAsync<SearchArtistResponse, SearchRequest, SearchResponse, HyPlayer.NeteaseApi.Bases.ErrorResultBase, SearchActualRequest>(
-            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Artist, Limit = 16 });
+            NeteaseApis.SearchApi, new SearchRequest { Keyword = keyword, Type = NeteaseResourceType.Artist, Limit = 16 }, ct);
 
         await Task.WhenAll(songTask, plTask, albTask, artTask);
 
+        ct.ThrowIfCancellationRequested();
+        if (!songTask.Result.IsSuccess && !plTask.Result.IsSuccess && !albTask.Result.IsSuccess && !artTask.Result.IsSuccess)
+            throw new HttpRequestException("搜索服务暂不可用");
         if (songTask.Result.IsSuccess && songTask.Result.Value?.Result?.Items is { } songs)
             bundle.Songs = AssignIndices(songs.Select(MapSong).ToList());
         if (plTask.Result.IsSuccess && plTask.Result.Value?.Result?.Items is { } pls)
@@ -650,7 +691,8 @@ public sealed class NeteaseService
                 Id = a.Id ?? string.Empty,
                 Name = a.Name ?? string.Empty,
                 CoverUrl = a.PictureUrl ?? string.Empty,
-                ArtistName = string.Join(" / ", a.Artists?.Select(x => x.Name) ?? []),
+                ArtistName = string.Join(" / ", a.Artists?.Select(x => x.Name).Where(n => !string.IsNullOrEmpty(n)) ?? []),
+                Credits = a.Artists?.Where(x => !string.IsNullOrWhiteSpace(x.Name)).Select(x => new ArtistCredit(x.Id ?? "", x.Name!)).ToArray() ?? [],
                 PublishTimeMs = a.PublishTime,
                 TrackCount = (int)a.Size
             }).ToList();
@@ -676,8 +718,8 @@ public sealed class NeteaseService
             {
                 Id = s.Id ?? string.Empty,
                 Name = s.Name ?? string.Empty,
-                Artists = string.Join(" / ", s.Artists?.Select(a => a.Name).Where(n => !string.IsNullOrEmpty(n)) ?? []),
-                PrimaryArtistId = s.Artists?.FirstOrDefault()?.Id ?? string.Empty,
+                Credits = s.Artists?.Where(a => !string.IsNullOrWhiteSpace(a.Name))
+                    .Select(a => new ArtistCredit(a.Id ?? "", a.Name!)).ToArray() ?? [],
                 AlbumName = s.Album?.Name ?? string.Empty,
                 AlbumId = s.Album?.Id ?? string.Empty,
                 CoverUrl = s.Album?.PictureUrl ?? string.Empty,
@@ -721,28 +763,49 @@ public sealed class NeteaseService
         {
             return AssignIndices(list.Select(c =>
             {
-                if (c.Song is not null)
-                {
-                    var t = MapSong(c.Song);
-                    if (string.IsNullOrWhiteSpace(t.Name)) t.Name = c.SongName ?? c.FileName ?? "云盘歌曲";
-                    if (string.IsNullOrWhiteSpace(t.Artists)) t.Artists = c.Artist ?? "未知歌手";
-                    t.IsCloudTrack = true;
-                    return t;
-                }
-                return new TrackItem
-                {
-                    Id = c.SongId ?? string.Empty,
-                    Name = c.SongName ?? c.FileName ?? "云盘歌曲",
-                    Artists = c.Artist ?? "未知歌手",
-                    AlbumName = c.Album ?? string.Empty,
-                    IsCloudTrack = true
-                };
+                var track = c.Song is null ? new TrackItem() : MapSong(c.Song);
+                if (string.IsNullOrWhiteSpace(track.Id)) track.Id = c.SongId ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(track.Name)) track.Name = c.SongName ?? c.FileName ?? "云盘歌曲";
+                if (string.IsNullOrWhiteSpace(track.AlbumName)) track.AlbumName = c.Album ?? string.Empty;
+                if (track.Credits.Length == 0 || track.Credits is [{ Id: "" or "0" }])
+                    track.Credits = ArtistCredit.FromCloudTags(string.IsNullOrWhiteSpace(track.Artists) ? c.Artist : track.Artists);
+                if (track.Credits.Length == 0) track.Artists = "未知歌手";
+                track.IsCloudTrack = true;
+                return track;
             }).ToList());
         }
         return [];
     }
 
-    public async Task<(bool Ok, string Message)> UploadToCloudDiskAsync(string filePath, Action<string>? onProgress = null, CancellationToken ct = default)
+    // Resolve a cloud tag only when there is a single exact catalogue match.
+    public async Task<string?> MatchCloudArtistAsync(string name)
+    {
+        var result = await _api.RequestAsync<SearchArtistResponse, SearchRequest, SearchResponse,
+            HyPlayer.NeteaseApi.Bases.ErrorResultBase, SearchActualRequest>(NeteaseApis.SearchApi,
+            new SearchRequest { Keyword = name, Type = NeteaseResourceType.Artist, Limit = 15 });
+        if (!result.IsSuccess || result.Value?.Result?.Items is not { } artists) return null;
+        var ids = artists.Where(a => string.Equals(a.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase))
+            .Select(a => a.Id).Where(id => !string.IsNullOrWhiteSpace(id) && id != "0").Distinct().Take(2).ToArray();
+        return ids.Length == 1 ? ids[0] : null;
+    }
+
+    public async Task<string?> MatchCloudAlbumAsync(TrackItem track)
+    {
+        var credits = track.Credits.Length > 0 ? track.Credits : ArtistCredit.FromCloudTags(track.Artists);
+        if (credits.Length == 0) return null;
+        var result = await _api.RequestAsync<SearchAlbumResponse, SearchRequest, SearchResponse,
+            HyPlayer.NeteaseApi.Bases.ErrorResultBase, SearchActualRequest>(NeteaseApis.SearchApi,
+            new SearchRequest { Keyword = $"{track.AlbumName} {credits[0].Name}", Type = NeteaseResourceType.Album, Limit = 15 });
+        if (!result.IsSuccess || result.Value?.Result?.Items is not { } albums) return null;
+        var ids = albums.Where(a => string.Equals(a.Name?.Trim(), track.AlbumName.Trim(), StringComparison.OrdinalIgnoreCase)
+            && a.Artists?.Any(artist => credits.Any(c => c.Id is not ("" or "0") ? c.Id == artist.Id :
+                string.Equals(c.Name, artist.Name, StringComparison.OrdinalIgnoreCase))) == true)
+            .Select(a => a.Id).Where(id => !string.IsNullOrWhiteSpace(id) && id != "0").Distinct().Take(2).ToArray();
+        return ids.Length == 1 ? ids[0] : null;
+    }
+
+    public async Task<(bool Ok, string Message)> UploadToCloudDiskAsync(
+        string filePath, Action<string, bool> onStage, IProgress<(long Sent, long Total)> progress, CancellationToken ct)
     {
         if (!IsLoggedIn)
             return (false, "请先登录网易云账号后再上传云盘歌曲。");
@@ -768,7 +831,8 @@ public sealed class NeteaseService
             }
             int estBitrate = ext is "flac" or "wav" or "ape" ? 999000 : 320000;
 
-            onProgress?.Invoke($"正在计算校验值：{fileName}");
+            ct.ThrowIfCancellationRequested();
+            onStage("正在计算校验值", false);
             string md5Hex;
             await using (var md5Stream = File.OpenRead(filePath))
             {
@@ -777,7 +841,8 @@ public sealed class NeteaseService
                 md5Hex = Convert.ToHexString(hashBytes).ToLowerInvariant();
             }
 
-            onProgress?.Invoke($"正在检查云端秒传：{songTitle}");
+            ct.ThrowIfCancellationRequested();
+            onStage("正在检查云端秒传", false);
             var checkRes = await _api.RequestAsync(NeteaseApis.CloudUploadCheckApi, new CloudUploadCheckRequest
             {
                 Bitrate = estBitrate,
@@ -793,7 +858,8 @@ public sealed class NeteaseService
             string songId = checkRes.Value.SongId ?? "0";
             bool needUpload = checkRes.Value.NeedUpload;
 
-            onProgress?.Invoke($"正在申请云盘上传凭证：{songTitle}");
+            ct.ThrowIfCancellationRequested();
+            onStage("正在申请云盘上传凭证", false);
             var tokenRes = await _api.RequestAsync(NeteaseApis.CloudUploadTokenAllocApi, new CloudUploadTokenAllocRequest
             {
                 FileName = fileName,
@@ -812,13 +878,13 @@ public sealed class NeteaseService
 
             if (needUpload)
             {
-                onProgress?.Invoke($"正在上传音频流 ({fileSize / (1024.0 * 1024.0):F1} MB)：{songTitle}");
-                var encodedKey = objectKey.Replace("/", "%2F");
+                ct.ThrowIfCancellationRequested();
+                onStage("正在上传音频流", false);
+                var encodedKey = Uri.EscapeDataString(objectKey);
                 var candidateUrls = new List<string>();
-                if (!string.IsNullOrWhiteSpace(tokenData.OuterUrl))
-                    candidateUrls.Add(tokenData.OuterUrl);
-                candidateUrls.Add($"http://45.127.129.8/{bucket}/{encodedKey}?offset=0&complete=true&version=1.0");
-                candidateUrls.Add($"https://ymusic.nosdn.127.net/{bucket}/{encodedKey}?offset=0&complete=true&version=1.0");
+                if (Uri.TryCreate(tokenData.OuterUrl, UriKind.Absolute, out var outer) && outer.Scheme == Uri.UriSchemeHttps)
+                    candidateUrls.Add(outer.AbsoluteUri);
+                candidateUrls.Add($"https://nosup-jd1.127.net/{bucket}/{encodedKey}?offset=0&complete=true&version=1.0");
 
                 bool uploaded = false;
                 string? lastErr = null;
@@ -826,16 +892,21 @@ public sealed class NeteaseService
                 {
                     try
                     {
-                        await using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-                        using var content = new StreamContent(fileStream, 81920);
-                        content.Headers.ContentType = new MediaTypeHeaderValue(ext == "flac" ? "audio/flac" : "audio/mpeg");
+                        ct.ThrowIfCancellationRequested();
+                        using var content = new UploadFileContent(filePath, fileSize, progress);
+                        content.Headers.ContentType = new MediaTypeHeaderValue(ext switch
+                        {
+                            "flac" => "audio/flac", "wav" => "audio/wav", "m4a" => "audio/mp4",
+                            "ogg" => "audio/ogg", "aac" => "audio/aac", "mp3" => "audio/mpeg",
+                            "wma" => "audio/x-ms-wma", _ => "application/octet-stream"
+                        });
                         content.Headers.ContentLength = fileSize;
                         using var uploadReq = new HttpRequestMessage(HttpMethod.Post, uploadUrl) { Content = content };
                         if (!string.IsNullOrWhiteSpace(tokenData.Token))
                             uploadReq.Headers.TryAddWithoutValidation("x-nos-token", tokenData.Token);
-                        uploadReq.Headers.TryAddWithoutValidation("Content-MD5", md5Hex);
+                        content.Headers.TryAddWithoutValidation("Content-MD5", md5Hex);
 
-                        using var uploadResp = await _api.HttpClient.SendAsync(uploadReq, ct);
+                        using var uploadResp = await _uploadClient.SendAsync(uploadReq, ct);
                         if (uploadResp.IsSuccessStatusCode)
                         {
                             uploaded = true;
@@ -843,7 +914,7 @@ public sealed class NeteaseService
                         }
                         lastErr = $"HTTP {(int)uploadResp.StatusCode}";
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
                         lastErr = ex.Message;
                     }
@@ -853,7 +924,8 @@ public sealed class NeteaseService
                     return (false, $"音频上传至云盘节点失败（{lastErr}）");
             }
 
-            onProgress?.Invoke($"正在写入云盘曲目信息：{songTitle}");
+            ct.ThrowIfCancellationRequested();
+            onStage("正在写入云盘曲目信息", true);
             var infoRes = await _api.RequestAsync(NeteaseApis.CloudUploadInfoApi, new CloudUploadInfoRequest
             {
                 Md5 = md5Hex,
@@ -872,7 +944,8 @@ public sealed class NeteaseService
 
             string finalSongId = !string.IsNullOrWhiteSpace(infoRes.Value.SongId) ? infoRes.Value.SongId : songId;
 
-            onProgress?.Invoke($"正在发布至我的音乐云盘：{songTitle}");
+            ct.ThrowIfCancellationRequested();
+            onStage("正在发布至我的音乐云盘", true);
             var pubRes = await _api.RequestAsync(NeteaseApis.CloudPubApi, new CloudPubRequest
             {
                 SongId = finalSongId
@@ -932,7 +1005,7 @@ public sealed class NeteaseService
         return (url, item.Level, item.FreeTrialInfo is not null, null);
     }
 
-    public async Task<ParsedLyrics> GetLyricsAsync(string songId)
+    public async Task<ParsedLyrics> GetLyricsAsync(string songId, bool cachedOnly = false)
     {
         var cachedJson = _cache.TryReadCachedLyricJson(songId);
         if (!string.IsNullOrWhiteSpace(cachedJson))
@@ -946,6 +1019,7 @@ public sealed class NeteaseService
             catch { }
         }
 
+        if (cachedOnly) return ParsedLyrics.Empty;
         var res = await _api.RequestAsync(NeteaseApis.LyricApi, new LyricRequest { Id = songId });
         if (!res.IsSuccess || res.Value is null)
             return ParsedLyrics.Empty;
@@ -968,8 +1042,8 @@ public sealed class NeteaseService
     {
         Id = s.Id ?? string.Empty,
         Name = s.Name ?? string.Empty,
-        Artists = string.Join(" / ", s.Artists?.Select(a => a.Name).Where(n => !string.IsNullOrEmpty(n)) ?? []),
-        PrimaryArtistId = s.Artists?.FirstOrDefault()?.Id ?? string.Empty,
+        Credits = s.Artists?.Where(a => !string.IsNullOrWhiteSpace(a.Name))
+                    .Select(a => new ArtistCredit(a.Id ?? "", a.Name!)).ToArray() ?? [],
         AlbumName = s.Album?.Name ?? string.Empty,
         AlbumId = s.Album?.Id ?? string.Empty,
         CoverUrl = s.Album?.PictureUrl ?? string.Empty,
@@ -992,6 +1066,10 @@ public sealed class NeteaseService
         TrackCount = p.TrackCount,
         PlayCount = p.PlayCount,
         CreatorName = p.Creator?.Nickname ?? string.Empty,
+        CreatorId = p.Creator?.UserId ?? p.UserId ?? "",
+        UpdateTime = p.UpdateTime,
+        UpdateFrequency = p.UpdateFrequency,
+        Subscribed = p.Subscribed,
         Description = p.Description ?? string.Empty,
         IsPrivate = p.Privacy == 10
     };

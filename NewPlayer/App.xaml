@@ -16,6 +16,9 @@
                     <Color x:Key="SystemAccentColorDark2">#FF009688</Color>
                     <Color x:Key="SystemAccentColorDark3">#FF00897B</Color>
                     <Color x:Key="SystemAccentColorLight1">#FF80CBC4</Color>
+                    <SolidColorBrush x:Key="PlaybackProgressBrush" Color="#FF80CBC4" />
+                    <SolidColorBrush x:Key="BrandAccentHoverBrush" Color="#374DB6AC" />
+                    <SolidColorBrush x:Key="BrandAccentPressedBrush" Color="#504DB6AC" />
                     <Color x:Key="SystemAccentColorLight2">#FFB2DFDB</Color>
                     <Color x:Key="SystemAccentColorLight3">#FFE0F2F1</Color>
 
@@ -58,6 +61,9 @@
                     <Color x:Key="SystemAccentColorDark2">#FF009688</Color>
                     <Color x:Key="SystemAccentColorDark3">#FF00897B</Color>
                     <Color x:Key="SystemAccentColorLight1">#FF5EC7BD</Color>
+                    <SolidColorBrush x:Key="PlaybackProgressBrush" Color="#FF5EC7BD" />
+                    <SolidColorBrush x:Key="BrandAccentHoverBrush" Color="#374DB6AC" />
+                    <SolidColorBrush x:Key="BrandAccentPressedBrush" Color="#504DB6AC" />
                     <Color x:Key="SystemAccentColorLight2">#FF6FD8CE</Color>
                     <Color x:Key="SystemAccentColorLight3">#FF80E9DF</Color>
 
@@ -100,6 +106,9 @@
                     <Color x:Key="SystemAccentColorDark2">#FFA2EDE6</Color>
                     <Color x:Key="SystemAccentColorDark3">#FFB3FEF7</Color>
                     <Color x:Key="SystemAccentColorLight1">#FF6FBAB3</Color>
+                    <SolidColorBrush x:Key="PlaybackProgressBrush" Color="#FF6FBAB3" />
+                    <SolidColorBrush x:Key="BrandAccentHoverBrush" Color="#3780CBC4" />
+                    <SolidColorBrush x:Key="BrandAccentPressedBrush" Color="#5080CBC4" />
                     <Color x:Key="SystemAccentColorLight2">#FF5EA9A2</Color>
                     <Color x:Key="SystemAccentColorLight3">#FF4D9891</Color>
 
@@ -143,7 +152,8 @@
                 <Setter Property="CornerRadius" Value="4" />
                 <Setter Property="Padding" Value="12,0" />
                 <Setter Property="FontWeight" Value="SemiBold" />
-                <Setter Property="Foreground" Value="White" />
+                <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
             </Style>
 
             <!-- LyricEase SpecialFluentButtonStyle (Heartbeat Red #FFEC4141 -> #FFCF3131 -> #FFB22222) -->
@@ -220,81 +230,6 @@
                 <Setter Property="Padding" Value="0" />
                 <Setter Property="CornerRadius" Value="4" />
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
-            </Style>
-
-            <!-- Slim Progress Slider Style with Guaranteed Circular Dot Thumb (小圆点, LyricEase Teal) -->
-            <Style x:Key="DotThumbSliderStyle" TargetType="Slider">
-                <Setter Property="MinHeight" Value="20" />
-                <Setter Property="Height" Value="20" />
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="IsThumbToolTipEnabled" Value="False" />
-                <Setter Property="Foreground" Value="{ThemeResource BrandAccentBrush}" />
-                <Setter Property="Background" Value="{ThemeResource CardBorderBrush}" />
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="Slider">
-                            <Grid x:Name="SliderContainer" Background="Transparent" Control.IsTemplateFocusTarget="True">
-                                <VisualStateManager.VisualStateGroups>
-                                    <VisualStateGroup x:Name="CommonStates">
-                                        <VisualState x:Name="Normal" />
-                                        <VisualState x:Name="PointerOver">
-                                            <VisualState.Setters>
-                                                <Setter Target="HorizontalThumb.Width" Value="14" />
-                                                <Setter Target="HorizontalThumb.Height" Value="14" />
-                                            </VisualState.Setters>
-                                        </VisualState>
-                                        <VisualState x:Name="Pressed">
-                                            <VisualState.Setters>
-                                                <Setter Target="HorizontalThumb.Width" Value="14" />
-                                                <Setter Target="HorizontalThumb.Height" Value="14" />
-                                            </VisualState.Setters>
-                                        </VisualState>
-                                        <VisualState x:Name="Disabled" />
-                                    </VisualStateGroup>
-                                </VisualStateManager.VisualStateGroups>
-
-                                <Grid x:Name="HorizontalTemplate" MinHeight="20" VerticalAlignment="Center">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="*" />
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="*" />
-                                    </Grid.RowDefinitions>
-
-                                    <Rectangle x:Name="TrackRect"
-                                               Grid.Row="1" Grid.ColumnSpan="3"
-                                               Height="3" RadiusX="1.5" RadiusY="1.5"
-                                               Fill="{TemplateBinding Background}" />
-
-                                    <Rectangle x:Name="HorizontalDecreaseRect"
-                                               Grid.Row="1" Grid.Column="0"
-                                               Height="3" RadiusX="1.5" RadiusY="1.5"
-                                               Fill="{TemplateBinding Foreground}" />
-
-                                    <Thumb x:Name="HorizontalThumb"
-                                           Grid.Row="0" Grid.RowSpan="3" Grid.Column="1"
-                                           Width="12" Height="12"
-                                           VerticalAlignment="Center"
-                                           HorizontalAlignment="Center"
-                                           Background="{TemplateBinding Foreground}"
-                                           DataContext="{TemplateBinding Value}">
-                                        <Thumb.Template>
-                                            <ControlTemplate TargetType="Thumb">
-                                                <Ellipse Fill="{TemplateBinding Background}"
-                                                         HorizontalAlignment="Stretch"
-                                                         VerticalAlignment="Stretch" />
-                                            </ControlTemplate>
-                                        </Thumb.Template>
-                                    </Thumb>
-                                </Grid>
-                            </Grid>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
             </Style>
 
             <!-- LyricEase Rounded List / Card Surface Style (DefaultListBackgroundBrush + 1px border + Radius 8) -->

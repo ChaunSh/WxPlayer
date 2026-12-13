@@ -29,6 +29,14 @@ public sealed partial class ArtistDetailPage : Page
         try
         {
             var (info, songs, albums) = await AppServices.Netease.GetArtistDetailAsync(artistId);
+            bool available = !string.IsNullOrWhiteSpace(info?.Name) || songs.Count > 0 || albums.Count > 0;
+            AppServices.Artists.Report(artistId, available);
+            if (!available)
+            {
+                if (Frame is { CanGoBack: true } && ReferenceEquals(Frame.Content, this)) Frame.GoBack();
+                else ArtistNameText.Text = "暂无艺人资料";
+                return;
+            }
             _hotSongs = songs;
             if (info is not null)
             {
@@ -40,6 +48,11 @@ public sealed partial class ArtistDetailPage : Page
             }
             HotSongsList.ItemsSource = _hotSongs;
             AlbumsGrid.ItemsSource = albums;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            if (ReferenceEquals(Frame?.Content, this)) ArtistNameText.Text = "暂时无法加载艺人资料";
         }
         finally
         {

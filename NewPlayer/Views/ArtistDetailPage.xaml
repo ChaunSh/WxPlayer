@@ -1,5 +1,6 @@
 <Page x:Class="NewPlayer.Views.ArtistDetailPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:controls="using:NewPlayer.Controls"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:models="using:NewPlayer.Models"
       Background="Transparent">
@@ -54,8 +55,11 @@
                                         <ColumnDefinition Width="34" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="{x:Bind IndexText}" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind Name}" FontSize="14" CharacterSpacing="-20" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="2" Text="{x:Bind AlbumName}" FontSize="14" CharacterSpacing="-20" Foreground="{ThemeResource SubtleTextBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind Name}" FontSize="14" TextTrimming="CharacterEllipsis" />
+                                        <controls:TrackLinks Part="Artists" Track="{x:Bind}" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" />
+                                    </StackPanel>
+                                    <controls:TrackLinks Grid.Column="2" Part="Album" Track="{x:Bind}" Foreground="{ThemeResource SubtleTextBrush}" VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="3" Text="{x:Bind DurationText}" FontSize="12" CharacterSpacing="-20" Foreground="{ThemeResource SubtleTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     <Button Grid.Column="4" Tag="{x:Bind}" Click="DownloadHotSong_Click"
                                             Width="32" Height="32" CornerRadius="16" Padding="0"

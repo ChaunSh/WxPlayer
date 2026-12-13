@@ -33,8 +33,26 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="Assets\**\*">
+    <Content Remove="Assets\AnimatedVisuals\*.json" />
+    <None Remove="Assets\AnimatedVisuals\*.json" />
+    <Content Include="Assets\**\*" Exclude="Assets\AnimatedVisuals\*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+
+  <!-- Translate the checked-in timelines at build time. LottieGen is never shipped. -->
+  <PropertyGroup>
+    <LottieVersion>8.2.250604</LottieVersion>
+    <IconOutput>$(BaseIntermediateOutputPath)NavIcons\$(Configuration)</IconOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="LottieGen" Version="[$(LottieVersion)]" />
+    <NavTimeline Include="Assets\AnimatedVisuals\*.json" Exclude="Assets\AnimatedVisuals\AccountAnimatedIcon.json" />
+    <Compile Include="@(NavTimeline->'$(IconOutput)\%(Filename).cs')" />
+  </ItemGroup>
+  <Target Name="GenerateNavIcons" BeforeTargets="PrepareForBuild"
+          Inputs="@(NavTimeline);$(MSBuildProjectFullPath)"
+          Outputs="@(NavTimeline->'$(IconOutput)\%(Filename).cs')">
+    <Exec Command="dotnet --roll-forward Major &quot;$(NuGetPackageRoot)\lottiegen\$(LottieVersion)\tools\net9.0\any\LottieGen.dll&quot; -InputFile &quot;Assets\AnimatedVisuals\*.json&quot; -Language cs -WinUIVersion 3.0 -Namespace NewPlayer.AnimatedVisuals -OutputFolder &quot;$(IconOutput)&quot; -GenerateColorBindings -TestMode" />
+  </Target>
 </Project>

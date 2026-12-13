@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using NewPlayer.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using NewPlayer.Models;
@@ -10,30 +11,37 @@ namespace NewPlayer.Views;
 
 public sealed partial class PlaybackDetailPage : UserControl
 {
-    private readonly DispatcherTimer _timer;
-    private bool _seeking;
+    private readonly PlaybackTimeline _timeline;
+    private bool _visible;
+    private readonly PlayerPaneState _panes = new();
+    private bool _playing;
+    private bool _coverDirty = true;
+    private bool _queueDirty = true;
     private bool _suppressVol;
     private bool _suppressSizeCombo;
 
     public event Action? CollapseRequested;
-    public event Action<string>? ArtistClicked;
 
     public PlaybackDetailPage()
     {
         InitializeComponent();
+        Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(CoverFrame, true);
+        Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(CoverFrame)
+            .Properties.InsertVector3("Translation", new System.Numerics.Vector3(0, 0, 24));
 
+        _timeline = new PlaybackTimeline(DetailSeekSlider, (position, duration) =>
+        {
+            DetailPosText.Text = position;
+            DetailDurText.Text = duration;
+        });
+        _timeline.AttachRail(DetailRail);
+        LyricsPaneGrid.AddHandler(PointerWheelChangedEvent, new PointerEventHandler(LyricCanvas.OnWheel), true);
         LyricCanvas.BindPositionProvider(() => AppServices.Playback.Position);
-        LyricCanvas.ShowTranslation = AppServices.Settings.Settings.ShowTranslationInPlayer;
-        LyricCanvas.ShowRomaji = AppServices.Settings.Settings.ShowRomajiInPlayer;
-        LyricCanvas.ScaleMode = AppServices.Settings.Settings.PlayerLyricScaleMode;
-        LyricCanvas.ScalePercent = AppServices.Settings.Settings.PlayerLyricScalePercent;
-        LyricCanvas.SeekRequested += pos => AppServices.Playback.Seek(pos);
-
-        TransToggle.IsChecked = AppServices.Settings.Settings.ShowTranslationInPlayer;
-        RomaToggle.IsChecked = AppServices.Settings.Settings.ShowRomajiInPlayer;
+        LyricCanvas.SeekRequested += AppServices.Playback.Seek;
+        LyricCanvas.BrowsingChanged += browsing =>
+            FollowButton.Visibility = browsing ? Visibility.Visible : Visibility.Collapsed;
         FloatLyricToggle.IsChecked = AppServices.Settings.Settings.DesktopLyric.Enabled;
-        FluidBg.IsFluidEnabled = AppServices.Settings.Settings.EnableFluidBackground;
-        SyncFontSizeCombo();
+        ApplyPreferences();
 
         _suppressVol = true;
         DetailVolumeSlider.Value = AppServices.Playback.Volume * 100.0;
@@ -42,13 +50,14 @@ public sealed partial class PlaybackDetailPage : UserControl
         _suppressVol = false;
 
         AppServices.Playback.CurrentTrackChanged += track => DispatcherQueue.TryEnqueue(() => UpdateTrack(track));
-        AppServices.Playback.LyricsChanged += lyrics => DispatcherQueue.TryEnqueue(() => LyricCanvas.SetLyrics(lyrics));
-        AppServices.Playback.CoverReady += path => DispatcherQueue.TryEnqueue(() =>
+        AppServices.Playback.LyricsChanged += _ => DispatcherQueue.TryEnqueue(ApplyLyrics);
+        AppServices.Playback.CoverReady += _ => DispatcherQueue.TryEnqueue(() =>
         {
-            FluidBg.SetCoverImagePath(path);
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-                BigCoverImage.Source = new BitmapImage(new Uri(path));
+            _coverDirty = true;
+            if (_visible) RefreshCover();
         });
+        AppServices.Playback.QualityChanged += () => DispatcherQueue.TryEnqueue(UpdateQuality);
+        AppServices.Playback.SeekCompleted += () => DispatcherQueue.TryEnqueue(LyricCanvas.RefreshPosition);
         AppServices.Playback.PlaybackStateChanged += playing => DispatcherQueue.TryEnqueue(() => UpdatePlayGlyph(playing));
         AppServices.Playback.PlaybackModeChanged += mode => DispatcherQueue.TryEnqueue(() => UpdateModeIcon(mode));
         AppServices.Playback.QueueChanged += () => DispatcherQueue.TryEnqueue(RefreshQueue);
@@ -64,48 +73,115 @@ public sealed partial class PlaybackDetailPage : UserControl
 
         AppServices.Settings.DesktopLyricSettingsChanged += () => DispatcherQueue.TryEnqueue(() =>
             FloatLyricToggle.IsChecked = AppServices.Settings.Settings.DesktopLyric.Enabled);
-        AppServices.Settings.SettingsChanged += () => DispatcherQueue.TryEnqueue(() =>
-        {
-            var st = AppServices.Settings.Settings;
-            FluidBg.IsFluidEnabled = st.EnableFluidBackground;
-            LyricCanvas.ScaleMode = st.PlayerLyricScaleMode;
-            LyricCanvas.ScalePercent = st.PlayerLyricScalePercent;
-            LyricCanvas.InvalidateStyle();
-            SyncFontSizeCombo();
-        });
-
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        _timer.Tick += (_, _) =>
-        {
-            if (_seeking) return;
-            var dur = AppServices.Playback.Duration;
-            var pos = AppServices.Playback.Position;
-            if (dur.TotalSeconds > 0)
-            {
-                DetailSeekSlider.Maximum = dur.TotalSeconds;
-                DetailSeekSlider.Value = Math.Clamp(pos.TotalSeconds, 0, dur.TotalSeconds);
-                DetailPosText.Text = pos.ToString(@"m\:ss");
-                DetailDurText.Text = dur.ToString(@"m\:ss");
-            }
-        };
-        _timer.Start();
-
-        WireSeekSlider();
+        AppServices.Settings.SettingsChanged += () => DispatcherQueue.TryEnqueue(ApplyPreferences);
         UpdateTrack(AppServices.Playback.CurrentTrack);
         UpdateModeIcon(AppServices.Playback.Mode);
         UpdatePlayGlyph(AppServices.Playback.IsPlaying);
-        RefreshQueue();
-        LyricCanvas.SetLyrics(AppServices.Playback.CurrentLyrics);
-        SetOverlayVisible(false);
+        ApplyLyrics();
+    }
+
+    private void ApplyLyrics()
+    {
+        var lyrics = AppServices.Playback.CurrentLyrics;
+        TransToggle.Visibility = lyrics.HasTranslation ? Visibility.Visible : Visibility.Collapsed;
+        RomaToggle.Visibility = lyrics.HasRomaji ? Visibility.Visible : Visibility.Collapsed;
+        LyricCanvas.SetLyrics(lyrics);
+    }
+
+    private void ApplyPreferences()
+    {
+        var st = AppServices.Settings.Settings;
+        FluidBg.IsFluidEnabled = st.EnableFluidBackground;
+        TransToggle.IsChecked = st.ShowTranslationInPlayer;
+        RomaToggle.IsChecked = st.ShowRomajiInPlayer;
+        if (LyricCanvas.ShowTranslation != st.ShowTranslationInPlayer ||
+            LyricCanvas.ShowRomaji != st.ShowRomajiInPlayer ||
+            LyricCanvas.ScaleMode != st.PlayerLyricScaleMode ||
+            LyricCanvas.ScalePercent != st.PlayerLyricScalePercent)
+        {
+            LyricCanvas.ShowTranslation = st.ShowTranslationInPlayer;
+            LyricCanvas.ShowRomaji = st.ShowRomajiInPlayer;
+            LyricCanvas.ScaleMode = st.PlayerLyricScaleMode;
+            LyricCanvas.ScalePercent = st.PlayerLyricScalePercent;
+            LyricCanvas.InvalidateStyle();
+        }
+        SyncFontSizeCombo();
     }
 
     public void SetOverlayVisible(bool visible)
     {
+        if (visible == _visible) return;
+        _visible = visible;
+        if (visible)
+        {
+            if (_coverDirty) RefreshCover();
+            if (_panes.QueueVisible) ShowQueue();
+            _timeline.Reset();
+            if (_panes.HasSidePane) Motion.FadeIn(SidePane, 420, 24);
+        }
         FluidBg.SetOverlayVisible(visible);
-        LyricCanvas.SetOverlayVisible(visible);
-        if (visible) _timer.Start();
-        else _timer.Stop();
+        LyricCanvas.SetOverlayVisible(visible && _panes.LyricsVisible);
     }
+
+    public void Release() => LyricCanvas.Release();
+
+    public void UpdateProgress() => LyricCanvas.SamplePosition(_timeline.Update());
+
+    public void SetFullscreen(bool fullscreen)
+    {
+        FullScreenToggle.IsChecked = fullscreen;
+        FullScreenIcon.Glyph = GetFluentGlyph(fullscreen ? "FluentFontIconExitFullScreen" : "FluentFontIconEnterFullScreen");
+    }
+
+    private void PlayerRoot_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        LayoutPlayer(e.NewSize.Width, e.NewSize.Height);
+
+    private void LayoutPlayer(double width, double height)
+    {
+        if (width <= 0 || height <= 0) return;
+        bool solo = !_panes.HasSidePane;
+        bool compact = !solo && width < 752;
+        bool shortWindow = height < 640;
+        double pad = width < 752 ? 12 : Math.Clamp((width - 720) * 0.11, 20, 72);
+        double gap = compact || solo ? 0 : Math.Clamp(width * 0.034, 22, 60);
+        double bottom = shortWindow ? 8 : 26;
+        Stage.Margin = new Thickness(pad, 50, pad, bottom);
+        Stage.ColumnSpacing = gap;
+        CoreColumn.Width = compact ? new GridLength(0) : new GridLength(44, GridUnitType.Star);
+        CompactTransportRow.Height = compact ? GridLength.Auto : new GridLength(0);
+        Grid.SetRow(Transport, compact ? 1 : 0);
+        Grid.SetColumn(Transport, compact ? 1 : 0);
+        Grid.SetColumnSpan(Transport, solo ? 2 : 1);
+        Transport.Spacing = compact || shortWindow ? 5 : 14;
+        PlaybackButtons.Spacing = width < 860 ? 10 : 20;
+        double column = compact || solo ? width - pad * 2 : (width - pad * 2 - gap) * 0.44;
+        double side = Math.Min(Math.Min(solo ? 480 : 400, column - 24), height - bottom - 50 - 214 - 4 * Transport.Spacing);
+        bool useMini = compact || side < 105;
+        CoverFrame.Visibility = useMini ? Visibility.Collapsed : Visibility.Visible;
+        MiniCover.Visibility = useMini && width > 360 ? Visibility.Visible : Visibility.Collapsed;
+        if (!useMini) CoverFrame.Width = CoverFrame.Height = Math.Floor(side);
+        Transport.MaxWidth = compact ? 480 : Math.Min(solo ? 504 : 424, Math.Max(312, column));
+        DetailQualityIndicator.Visibility = column < 300 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void BigCoverImage_ImageOpened(object sender, RoutedEventArgs e)
+    {
+        if (!_visible) return;
+        Motion.FadeIn(BigCoverImage, 360);
+        Motion.Scale(CoverFrame, _playing ? 1 : 0.92f, 460, 0.86f);
+    }
+
+    private void RefreshCover()
+    {
+        _coverDirty = false;
+        var path = AppServices.Playback.CurrentCoverLocalPath;
+        FluidBg.SetCoverImagePath(path);
+        var uri = new Uri(path ?? ImageUrlHelper.PlaceholderUri);
+        if ((BigCoverImage.Source as BitmapImage)?.UriSource != uri)
+            BigCoverImage.Source = new BitmapImage(uri);
+    }
+
+    private void FollowButton_Click(object sender, RoutedEventArgs e) => LyricCanvas.FollowPlayback();
 
     private static string GetFluentGlyph(string key) => (string)Application.Current.Resources[key];
 
@@ -127,24 +203,16 @@ public sealed partial class PlaybackDetailPage : UserControl
         _suppressSizeCombo = false;
     }
 
-    private void WireSeekSlider()
-    {
-        DetailSeekSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => _seeking = true), handledEventsToo: true);
-
-        void FinishSeek()
-        {
-            if (!_seeking) return;
-            _seeking = false;
-            AppServices.Playback.Seek(TimeSpan.FromSeconds(DetailSeekSlider.Value));
-        }
-
-        DetailSeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => FinishSeek()), handledEventsToo: true);
-        DetailSeekSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => FinishSeek()), handledEventsToo: true);
-        DetailSeekSlider.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler((_, _) => _seeking = false), handledEventsToo: true);
-    }
-
     private void UpdatePlayGlyph(bool playing)
     {
+        if (_visible && playing != _playing)
+        {
+            Motion.Scale(CoverFrame, playing ? 1 : 0.92f, 440);
+            Motion.Scale(DetailPlayIcon, 1, 260, 0.72f);
+        }
+        _playing = playing;
+        FluidBg.SetPlaying(playing);
+        LyricCanvas.SetPlaying(playing);
         DetailPlayIcon.Glyph = GetFluentGlyph(playing ? "FluentFontIconPause" : "FluentFontIconPlayFilled");
     }
 
@@ -173,9 +241,23 @@ public sealed partial class PlaybackDetailPage : UserControl
 
     private void RefreshQueue()
     {
-        DetailQueueCountText.Text = $"共 {AppServices.Playback.Queue.Count} 首歌曲";
-        DetailQueueList.ItemsSource = null;
-        DetailQueueList.ItemsSource = AppServices.Playback.Queue;
+        _queueDirty = true;
+        if (_visible && _panes.QueueVisible) ShowQueue();
+    }
+
+    private void ShowQueue()
+    {
+        var playback = AppServices.Playback;
+        if (_queueDirty)
+        {
+            DetailQueueCountText.Text = playback.Queue.Count == 0 ? "队列为空" : $"共 {playback.Queue.Count} 首歌曲";
+            ClearDetailQueueButton.IsEnabled = playback.Queue.Count > 0;
+            DetailQueueList.ItemsSource = null;
+            DetailQueueList.ItemsSource = playback.Queue;
+            _queueDirty = false;
+        }
+        DetailQueueList.SelectedIndex = playback.CurrentIndex;
+        if (playback.CurrentTrack is { } current) DetailQueueList.ScrollIntoView(current);
     }
 
     private void RefreshLikeIcon()
@@ -191,32 +273,32 @@ public sealed partial class PlaybackDetailPage : UserControl
 
     private void UpdateTrack(TrackItem? track)
     {
-        _seeking = false;
-        if (track is null)
+        _coverDirty = true;
+        if (_visible)
         {
-            BigTitleText.Text = "未在播放";
-            BigArtistText.Text = "—";
-            DetailQualityIndicator.Text = string.Empty;
-            return;
+            _timeline.Reset();
+            RefreshCover();
+            if (_panes.QueueVisible) ShowQueue();
         }
-        BigTitleText.Text = track.Name;
-        BigArtistText.Text = track.Subtitle;
-        var qName = AppServices.Playback.CurrentQualityFullName
-                    ?? AudioQualityHelper.ToChineseName(AppServices.Settings.Settings.PreferredQuality);
-        DetailQualityIndicator.Text = qName;
-        QualitySubMenu.Text = $"音质：{qName}";
-
-        if (!string.IsNullOrWhiteSpace(track.CoverUrl))
-            BigCoverImage.Source = new BitmapImage(new Uri(track.CoverUrl + "?param=500y500"));
+        BigTitleText.Text = track?.Name ?? "未在播放";
+        BigArtistText.Track = track;
+        UpdateQuality();
         RefreshLikeIcon();
+    }
+
+    private void UpdateQuality()
+    {
+        var quality = AppServices.Playback.CurrentQualityFullName;
+        DetailQualityIndicator.Text = quality ?? string.Empty;
+        QualitySubMenu.Text = quality is null ? "切换音质" : $"音质：{quality}";
     }
 
     private void CollapseBtn_Click(object sender, RoutedEventArgs e) => CollapseRequested?.Invoke();
 
-    private void BigArtistBtn_Click(object sender, RoutedEventArgs e)
+    private void ShowCredits_Click(object sender, RoutedEventArgs e)
     {
-        var id = AppServices.Playback.CurrentTrack?.PrimaryArtistId;
-        if (!string.IsNullOrWhiteSpace(id)) ArtistClicked?.Invoke(id);
+        var menu = BigArtistText.CreateMenu();
+        if (menu.Items.Count > 0) menu.ShowAt(BigArtistText);
     }
 
     private async void DetailLikeBtn_Click(object sender, RoutedEventArgs e)
@@ -244,29 +326,50 @@ public sealed partial class PlaybackDetailPage : UserControl
     private void FullscreenBtn_Click(object sender, RoutedEventArgs e)
     {
         App.MainWindowInstance?.ToggleFullscreenWindow();
-        FullScreenIcon.Glyph = GetFluentGlyph(
-            FullScreenToggle.IsChecked == true ? "FluentFontIconExitFullScreen" : "FluentFontIconEnterFullScreen");
     }
 
     private void LyricsPaneToggle_Click(object sender, RoutedEventArgs e)
     {
-        LyricsPaneToggle.IsChecked = true;
-        QueuePaneToggle.IsChecked = false;
-        LyricsPaneGrid.Visibility = Visibility.Visible;
-        QueuePaneGrid.Visibility = Visibility.Collapsed;
-        LyricsPaneIcon.Glyph = GetFluentGlyph("FluentFontIconLyricsFilled");
-        QueuePaneIcon.Glyph = GetFluentGlyph("FluentFontIconListRegular");
+        _panes.ToggleLyrics();
+        ApplyPane();
     }
 
     private void QueuePaneToggle_Click(object sender, RoutedEventArgs e)
     {
-        QueuePaneToggle.IsChecked = true;
-        LyricsPaneToggle.IsChecked = false;
-        LyricsPaneGrid.Visibility = Visibility.Collapsed;
-        QueuePaneGrid.Visibility = Visibility.Visible;
-        LyricsPaneIcon.Glyph = GetFluentGlyph("FluentFontIconLyricsRegular");
-        QueuePaneIcon.Glyph = GetFluentGlyph("FluentFontIconListFilled");
-        RefreshQueue();
+        _panes.ToggleQueue();
+        ApplyPane();
+    }
+
+    private System.Numerics.Vector2 TransportCenter() =>
+        new System.Numerics.Vector2(Transport.ActualOffset.X, Transport.ActualOffset.Y) + Transport.ActualSize / 2;
+
+    private void ApplyPane()
+    {
+        bool lyrics = _panes.LyricsVisible, queue = _panes.QueueVisible;
+        bool move = (SidePane.Visibility == Visibility.Visible) != _panes.HasSidePane;
+        var origin = TransportCenter();
+        LyricsPaneToggle.IsChecked = lyrics;
+        QueuePaneToggle.IsChecked = queue;
+        LyricsPaneIcon.Glyph = GetFluentGlyph(lyrics ? "FluentFontIconLyricsFilled" : "FluentFontIconLyricsRegular");
+        QueuePaneIcon.Glyph = GetFluentGlyph(queue ? "FluentFontIconListFilled" : "FluentFontIconListRegular");
+        ToolTipService.SetToolTip(LyricsPaneToggle, lyrics ? "隐藏歌词" : "显示歌词");
+        ToolTipService.SetToolTip(QueuePaneToggle, queue ? "收起队列" : "播放队列");
+
+        if (!lyrics) LyricCanvas.SetOverlayVisible(false);
+        LyricsPaneGrid.Visibility = lyrics ? Visibility.Visible : Visibility.Collapsed;
+        QueuePaneGrid.Visibility = queue ? Visibility.Visible : Visibility.Collapsed;
+        SidePane.Visibility = _panes.HasSidePane ? Visibility.Visible : Visibility.Collapsed;
+        LayoutPlayer(PlayerRoot.ActualWidth, PlayerRoot.ActualHeight);
+        if (move && Motion.Enabled)
+        {
+            // Measure once at the destination. Only the compositor moves the transport.
+            Stage.UpdateLayout();
+            var destination = TransportCenter();
+            Motion.SlideFrom(Transport, origin - destination, 380);
+        }
+        if (lyrics) LyricCanvas.SetOverlayVisible(_visible);
+        if (queue) ShowQueue();
+        if (_panes.HasSidePane) Motion.FadeIn(queue ? QueuePaneGrid : LyricsPaneGrid, 285, 16);
     }
 
     private void DetailVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
@@ -282,15 +385,15 @@ public sealed partial class PlaybackDetailPage : UserControl
     {
         if (e.ClickedItem is TrackItem track)
         {
-            int idx = AppServices.Playback.Queue.ToList().FindIndex(t => t.Id == track.Id);
+            int idx = AppServices.Playback.IndexOf(track);
             if (idx >= 0) _ = AppServices.Playback.PlayIndexAsync(idx);
         }
     }
 
     private void RemoveQueueItemBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string id })
-            AppServices.Playback.RemoveFromQueue(id);
+        if (sender is Button { Tag: TrackItem track })
+            AppServices.Playback.RemoveFromQueue(AppServices.Playback.IndexOf(track));
     }
 
     private void ClearQueueBtn_Click(object sender, RoutedEventArgs e) => AppServices.Playback.ClearQueue();
@@ -334,8 +437,6 @@ public sealed partial class PlaybackDetailPage : UserControl
         bool on = TransToggle.IsChecked == true;
         AppServices.Settings.Settings.ShowTranslationInPlayer = on;
         AppServices.Settings.SaveSettings();
-        LyricCanvas.ShowTranslation = on;
-        LyricCanvas.InvalidateStyle();
     }
 
     private void RomaToggle_Click(object sender, RoutedEventArgs e)
@@ -343,8 +444,6 @@ public sealed partial class PlaybackDetailPage : UserControl
         bool on = RomaToggle.IsChecked == true;
         AppServices.Settings.Settings.ShowRomajiInPlayer = on;
         AppServices.Settings.SaveSettings();
-        LyricCanvas.ShowRomaji = on;
-        LyricCanvas.InvalidateStyle();
     }
 
     private void FloatLyricToggle_Click(object sender, RoutedEventArgs e)

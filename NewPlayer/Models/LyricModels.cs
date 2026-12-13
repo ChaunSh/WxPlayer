@@ -18,6 +18,40 @@ public sealed class LyricLine
     public string? Romaji { get; set; }
     public List<LyricSyllable> Syllables { get; set; } = [];
     public bool HasSyllables => Syllables.Count > 0;
+
+    // A YRC provider may wrap an entire line in a single timing record.
+    public bool HasTimedWords
+    {
+        get
+        {
+            if (Syllables.Count < 2) return false;
+            long first = -1;
+            foreach (var word in Syllables)
+            {
+                if (word.DurationMs <= 0 || string.IsNullOrWhiteSpace(word.Text)) continue;
+                if (first < 0) first = word.StartMs;
+                else if (word.StartMs > first) return true;
+            }
+            return false;
+        }
+    }
+
+    public double HighlightProgress(long positionMs)
+    {
+        if (positionMs < StartMs) return 0;
+        if (!HasTimedWords) return 1;
+        int length = 0;
+        double completed = 0;
+        foreach (var word in Syllables)
+        {
+            int count = word.Text.Length;
+            length += count;
+            if (positionMs >= word.EndMs) completed += count;
+            else if (positionMs > word.StartMs && word.DurationMs > 0)
+                completed += count * ((positionMs - word.StartMs) / (double)word.DurationMs);
+        }
+        return length > 0 ? completed / length : 1;
+    }
 }
 
 public sealed class ParsedLyrics

@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Composition.SystemBackdrops;
@@ -10,6 +11,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using NewPlayer.Controls;
+using NewPlayer.AnimatedVisuals;
 using NewPlayer.Models;
 using NewPlayer.Services;
 using Windows.Graphics;
@@ -25,20 +27,42 @@ public sealed partial class MainWindow : Window
     private AppWindow? _appWindow;
     private CompositionScopedBatch? _immersiveAnimBatch;
     private bool _isImmersiveOpen;
-    private bool _isUserSeeking;
+    private bool _fullscreenChrome;
+    private PlaybackDetailPage? _playerView;
+    private readonly PlaybackTimeline _timeline;
+    private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private bool _queueDirty = true;
+    private bool _windowVisible = true;
     private bool _isRealExit;
     private bool _suppressVolumeEvent;
     private bool _suppressNavEvent;
+    private UIElement? _popupKeyRoot;
 
     public MainWindow()
     {
+        AppAccent.Apply(AppServices.Settings.Settings.AccentColor);
         InitializeComponent();
 
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
+        NavView.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => UpdatePaneLayout());
+        UpdatePaneLayout();
+        RootLayout.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(OnPreviewKeyDown), true);
+        RootLayout.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler(OnPreviewKeyUp), true);
+        FocusManager.GotFocus += OnAppFocusChanged;
+        InstallNavigationIcons();
+        _timeline = new PlaybackTimeline(BarSeekSlider, (position, duration) =>
+            BarTimeSummaryText.Text = AppServices.Playback.CurrentTrack is null ? "" : $"{position} / {duration}");
+        _timeline.AttachBar(PlaybackControlBar, StaticProgressBar);
+        _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _progressTimer.Tick += (_, _) => UpdateProgress();
+        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); StatusInfoBar.IsOpen = false; };
         ConfigureAppWindow();
+        RootLayout.ActualThemeChanged += (_, _) => ApplyThemeFromSettings();
+        VisibilityChanged += (_, args) => SetWindowVisible(args.Visible);
+        Closed += (_, _) => Shutdown();
         AppServices.Download.AttachUiDispatcher(DispatcherQueue);
         AppServices.Download.ActiveCountChanged += count => DispatcherQueue.TryEnqueue(() =>
         {
@@ -47,11 +71,9 @@ public sealed partial class MainWindow : Window
         });
         ApplyThemeFromSettings();
         WireServices();
-        WireSeekSlider();
-
-        _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        _progressTimer.Tick += ProgressTimer_Tick;
-        _progressTimer.Start();
+        OnCurrentTrackChanged(AppServices.Playback.CurrentTrack);
+        AppServices.Playback.RestorePreview();
+        ((Flyout)QueueBtn.Flyout).Opening += (_, _) => BindBarQueue();
 
         _suppressVolumeEvent = true;
         BarVolumeSlider.Value = AppServices.Playback.Volume * 100.0;
@@ -62,13 +84,40 @@ public sealed partial class MainWindow : Window
         RefreshQueueList();
         SyncDesktopLyricWindow();
 
-        NavView.SelectedItem = NavRecommend;
-        ContentFrame.CacheSize = 0;
-        ContentFrame.Navigated += (_, _) =>
+        ContentFrame.NavigationFailed += (_, args) =>
         {
+            args.Handled = true;
+            System.Diagnostics.Debug.WriteLine(args.Exception);
+            ShowToast("页面加载失败，请稍后重试。", InfoBarSeverity.Error);
+        };
+        NavView.SelectedItem = NavRecommend;
+        ContentFrame.CacheSize = 2;
+        ContentFrame.Navigated += (_, args) =>
+        {
+            BackNavBtn.IsEnabled = ContentFrame.CanGoBack;
             while (ContentFrame.BackStack.Count > 4)
                 ContentFrame.BackStack.RemoveAt(0);
-            BackNavBtn.IsEnabled = ContentFrame.CanGoBack;
+            _suppressNavEvent = true;
+            try
+            {
+                NavView.SelectedItem = args.Content switch
+                {
+                    RecommendPage => NavRecommend,
+                    SearchPage => NavSearch,
+                    BrowsePage => NavBrowse,
+                    PersonalFmPage => NavFm,
+                    LibraryPage => NavLibrary,
+                    CloudAndHistoryPage => args.Parameter as string == "cloud" ? NavCloud : NavHistory,
+                    DownloadManagerPage => NavDownloads,
+                    SettingsPage => NavSettings,
+                    PlaylistDetailPage when args.Parameter is DetailNavigationArgs { Kind: "playlist" } liked
+                        && liked.Id == AppServices.Netease.LikedSongsPlaylistId => NavLikedMusic,
+                    PlaylistDetailPage when args.Parameter is DetailNavigationArgs { Kind: "playlist" } detail =>
+                        _dynamicPlaylistNavItems.FirstOrDefault(item => item.Tag as string == $"playlist:{detail.Id}"),
+                    _ => null
+                };
+            }
+            finally { _suppressNavEvent = false; }
         };
     }
 
@@ -81,23 +130,150 @@ public sealed partial class MainWindow : Window
 
     private static string GetFluentGlyph(string key) => (string)Application.Current.Resources[key];
 
-    private void WireSeekSlider()
+    private void InstallNavigationIcons()
     {
-        BarSeekSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        if (!Motion.Enabled) return;
+        static AnimatedIcon Install(NavigationViewItem item, IAnimatedVisualSource2 source)
         {
-            _isUserSeeking = true;
-        }), handledEventsToo: true);
-
-        void FinishSeek()
-        {
-            if (!_isUserSeeking) return;
-            _isUserSeeking = false;
-            AppServices.Playback.Seek(TimeSpan.FromSeconds(BarSeekSlider.Value));
+            var icon = new AnimatedIcon { Source = source };
+            void Tint()
+            {
+                var color = item.ActualTheme == ElementTheme.Dark ? Colors.White : ColorHelper.FromArgb(255, 32, 32, 32);
+                source.SetColorProperty("Color_000000", color);
+            }
+            Tint();
+            item.ActualThemeChanged += (_, _) => Tint();
+            item.Icon = icon;
+            return icon;
         }
+        Install(NavSearch, new SearchAnimatedIcon());
+        Install(NavRecommend, new RecommendAnimatedIcon());
+        Install(NavBrowse, new BrowseAnimatedIcon());
+        Install(NavFm, new PersonalStationAnimatedIcon());
+        Install(NavLibrary, new LibraryAnimatedIcon());
+        Install(NavCloud, new CloudDriveAnimatedIcon());
+        Install(NavHistory, new HistoryAnimatedIcon());
+        Install(NavLikedMusic, new LikeAnimatedIcon());
+        Install(NavSettings, new SettingsAnimatedIcon());
+    }
 
-        BarSeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => FinishSeek()), handledEventsToo: true);
-        BarSeekSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => FinishSeek()), handledEventsToo: true);
-        BarSeekSlider.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler((_, _) => _isUserSeeking = false), handledEventsToo: true);
+    private void BackNavBtn_Click(object sender, RoutedEventArgs e) => GoBack();
+
+    private bool GoBack()
+    {
+        if (_isImmersiveOpen) HideImmersiveOverlay();
+        else if (ContentFrame.CanGoBack) ContentFrame.GoBack();
+        else return false;
+        return true;
+    }
+
+    // Flyouts and dialogs can have a separate XAML event route. Listen on the
+    // active popup only, and never take Space from other windows or applications.
+    private void OnAppFocusChanged(object? sender, FocusManagerGotFocusEventArgs e)
+    {
+        UIElement? popup = null;
+        if (e.NewFocusedElement is UIElement focused && RootLayout.XamlRoot is { } root &&
+            focused.XamlRoot == root)
+        {
+            var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(root);
+            if (popups.Count > 0)
+            {
+                for (DependencyObject? item = focused; item is not null && item != RootLayout;
+                     item = VisualTreeHelper.GetParent(item))
+                {
+                    if (item is not UIElement element || !popups.Any(p => p.Child == element)) continue;
+                    popup = element;
+                    break;
+                }
+            }
+        }
+        if (_popupKeyRoot == popup) return;
+        DetachPopupKeys();
+        if (popup is null) return;
+        _popupKeyRoot = popup;
+        popup.PreviewKeyDown += OnPreviewKeyDown;
+        popup.PreviewKeyUp += OnPreviewKeyUp;
+    }
+
+    private void DetachPopupKeys()
+    {
+        if (_popupKeyRoot is not { } popup) return;
+        popup.PreviewKeyDown -= OnPreviewKeyDown;
+        popup.PreviewKeyUp -= OnPreviewKeyUp;
+        _popupKeyRoot = null;
+    }
+
+    private bool IsEditingText(KeyRoutedEventArgs e)
+    {
+        // AutoSuggestBox and editable combo boxes can focus a child of their template.
+        var focused = RootLayout.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
+        for (var node = (focused ?? e.OriginalSource) as UIElement; node is not null;
+             node = VisualTreeHelper.GetParent(node) as UIElement)
+        {
+            if (node is TextBox text) return !text.IsReadOnly;
+            if (node is RichEditBox richText) return !richText.IsReadOnly;
+            if (node is PasswordBox or AutoSuggestBox or NumberBox or ComboBox { IsEditable: true })
+                return true;
+        }
+        return false;
+    }
+
+    private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Space)
+        {
+            if (e.Handled || IsEditingText(e)) return;
+            // Consume both edges so the focused button won't activate again on release.
+            e.Handled = true;
+            if (!e.KeyStatus.WasKeyDown) AppServices.Playback.TogglePlayPause();
+        }
+        else if (e.Key == Windows.System.VirtualKey.Left && e.KeyStatus.IsMenuKeyDown &&
+                 !e.KeyStatus.WasKeyDown)
+        {
+            e.Handled = GoBack();
+        }
+    }
+
+    private void OnPreviewKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Space && !IsEditingText(e)) e.Handled = true;
+    }
+
+    private void PlaybackControlBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double width = e.NewSize.Width;
+        BarCoverFrame.Width = BarCoverFrame.Height = width < 520 ? 44 : 60;
+        DesktopLyricToggle.Visibility = width >= 610 ? Visibility.Visible : Visibility.Collapsed;
+        BarLikeBtn.Visibility = width >= 520 ? Visibility.Visible : Visibility.Collapsed;
+        BarModeBtn.Visibility = width >= 460 ? Visibility.Visible : Visibility.Collapsed;
+        BarVolumeBtn.Visibility = width >= 390 ? Visibility.Visible : Visibility.Collapsed;
+        BarQueuePanel.Width = Math.Clamp(width - 68, 234, 360);
+        UpdateQuality();
+    }
+
+    public bool IsContentVisible => !_isRealExit && _windowVisible && !_isImmersiveOpen;
+
+    private void SetWindowVisible(bool visible)
+    {
+        if (_isRealExit) return;
+        _windowVisible = visible;
+        (ContentFrame.Content as BrowsePage)?.UpdateRotation();
+        _playerView?.SetOverlayVisible(visible && _isImmersiveOpen);
+        SyncProgress();
+    }
+
+    private void UpdateProgress()
+    {
+        if (_isImmersiveOpen) _playerView?.UpdateProgress();
+        else _timeline.Update();
+    }
+
+    private void SyncProgress()
+    {
+        if (_isRealExit) return;
+        if (_windowVisible) UpdateProgress();
+        if (_windowVisible && AppServices.Playback.IsPlaying) _progressTimer.Start();
+        else _progressTimer.Stop();
     }
 
     private void ConfigureAppWindow()
@@ -105,7 +281,17 @@ public sealed partial class MainWindow : Window
         var hwnd = WindowNative.GetWindowHandle(this);
         var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
-        _appWindow.Resize(new SizeInt32(1320, 840));
+        var work = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary).WorkArea;
+        _appWindow.Resize(new SizeInt32(Math.Min(1320, work.Width), Math.Min(840, work.Height)));
+        _appWindow.Changed += (_, e) =>
+        {
+            if (e.DidVisibilityChange || e.DidSizeChange || e.DidPresenterChange)
+                SetWindowVisible(_appWindow.IsVisible &&
+                    _appWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
+            if (e.DidPresenterChange) SyncFullscreenChrome();
+            if (_fullscreenChrome && (e.DidSizeChange || e.DidPresenterChange))
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FitFullscreenContent);
+        };
 
         var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
         if (File.Exists(icoPath))
@@ -144,7 +330,9 @@ public sealed partial class MainWindow : Window
 
         AppServices.Playback.CurrentTrackChanged += track => DispatcherQueue.TryEnqueue(() => OnCurrentTrackChanged(track));
         AppServices.Playback.PlaybackStateChanged += playing => DispatcherQueue.TryEnqueue(() => UpdatePlayPauseGlyph(playing));
-        AppServices.Playback.CoverReady += coverPath => DispatcherQueue.TryEnqueue(() => ApplyCoverToBar(coverPath));
+        AppServices.Playback.CoverReady += _ => DispatcherQueue.TryEnqueue(() => ApplyCoverToBar(AppServices.Playback.CurrentCoverLocalPath));
+        AppServices.Playback.QualityChanged += () => DispatcherQueue.TryEnqueue(UpdateQuality);
+        AppServices.Playback.SeekCompleted += () => DispatcherQueue.TryEnqueue(SyncProgress);
         AppServices.Playback.QueueChanged += () => DispatcherQueue.TryEnqueue(RefreshQueueList);
         AppServices.Playback.PlaybackModeChanged += mode => DispatcherQueue.TryEnqueue(() => UpdatePlaybackModeIcon(mode));
         AppServices.Playback.VolumeChanged += v => DispatcherQueue.TryEnqueue(() =>
@@ -164,12 +352,15 @@ public sealed partial class MainWindow : Window
         });
         AppServices.Settings.DesktopLyricSettingsChanged += () => DispatcherQueue.TryEnqueue(SyncDesktopLyricWindow);
 
-        ImmersivePlayerView.CollapseRequested += HideImmersiveOverlay;
-        ImmersivePlayerView.ArtistClicked += artistId =>
-        {
-            HideImmersiveOverlay();
-            NavigateToArtist(artistId);
-        };
+    }
+
+    private void EnsurePlayer()
+    {
+        if (_playerView is not null) return;
+        _playerView = new PlaybackDetailPage();
+        ImmersiveOverlay.Children.Add(_playerView);
+        _playerView.CollapseRequested += HideImmersiveOverlay;
+
     }
 
     public void RestoreMainWindow()
@@ -180,13 +371,25 @@ public sealed partial class MainWindow : Window
 
     public void ExitApp()
     {
+        Shutdown();
+        Close();
+    }
+
+    private void Shutdown()
+    {
+        if (_isRealExit) return;
         _isRealExit = true;
+        FocusManager.GotFocus -= OnAppFocusChanged;
+        DetachPopupKeys();
+        _playerView?.SetOverlayVisible(false);
+        _playerView?.Release();
         _progressTimer.Stop();
+        _toastTimer.Stop();
         _desktopLyricWindow?.DestroyForAppExit();
         _desktopLyricWindow = null;
         AppServices.Tray.Dispose();
+        AppServices.Uploads.Stop();
         AppServices.Playback.Dispose();
-        Close();
     }
 
     public void ShowToast(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
@@ -194,12 +397,32 @@ public sealed partial class MainWindow : Window
         StatusInfoBar.Severity = severity;
         StatusInfoBar.Message = message;
         StatusInfoBar.IsOpen = true;
+        _toastTimer.Stop();
+        if (severity != InfoBarSeverity.Error) _toastTimer.Start();
     }
 
-    public void NavigateToDetail(DetailNavigationArgs args) => ContentFrame.Navigate(typeof(PlaylistDetailPage), args);
+    private void ReturnToContent()
+    {
+        if (_isImmersiveOpen) HideImmersiveOverlay();
+        if (QueueBtn.Flyout.IsOpen) QueueBtn.Flyout.Hide();
+    }
+
+    public void NavigateToDetail(DetailNavigationArgs args)
+    {
+        ReturnToContent();
+        ContentFrame.Navigate(typeof(PlaylistDetailPage), args);
+    }
+
+    public void NavigateToUser(string userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return;
+        ReturnToContent();
+        ContentFrame.Navigate(typeof(UserDetailPage), userId);
+    }
 
     public void NavigateToArtist(string artistId)
     {
+        ReturnToContent();
         if (!string.IsNullOrWhiteSpace(artistId))
             ContentFrame.Navigate(typeof(ArtistDetailPage), artistId);
     }
@@ -220,26 +443,64 @@ public sealed partial class MainWindow : Window
         _appWindow.SetPresenter(_appWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
             ? AppWindowPresenterKind.Default
             : AppWindowPresenterKind.FullScreen);
+        SyncFullscreenChrome();
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint hwnd, uint attribute, ref uint value, uint size);
+
+    private void SyncFullscreenChrome()
+    {
+        if (_appWindow is null) return;
+        bool fullscreen = _appWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+        _playerView?.SetFullscreen(fullscreen);
+        if (_fullscreenChrome == fullscreen) return;
+        _fullscreenChrome = fullscreen;
+        TitleBarPanel.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        if (!fullscreen) SetTitleBar(_isImmersiveOpen ? null : AppTitleBar);
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        {
+            const uint DwmBorderColor = 34;
+            uint color = fullscreen ? 0xFFFFFFFEu : 0xFFFFFFFFu; // DWMWA_COLOR_NONE / DEFAULT
+            _ = DwmSetWindowAttribute(WindowNative.GetWindowHandle(this), DwmBorderColor, ref color, sizeof(uint));
+        }
+        if (!fullscreen) ApplyThemeFromSettings();
+    }
+
+    private void FitFullscreenContent()
+    {
+        if (_isRealExit || _appWindow?.Presenter.Kind != AppWindowPresenterKind.FullScreen) return;
+        FullscreenClient.FillTopInset(WindowNative.GetWindowHandle(this), _appWindow.ClientSize);
     }
 
     private void ShowImmersiveOverlay()
     {
         if (_isImmersiveOpen) return;
+        EnsurePlayer();
         _isImmersiveOpen = true;
+        (ContentFrame.Content as BrowsePage)?.UpdateRotation();
+        NavView.IsHitTestVisible = false;
+        SetTitleBar(null);
+        ApplyThemeFromSettings();
         _immersiveAnimBatch?.Dispose();
         _immersiveAnimBatch = null;
 
         ImmersiveOverlay.Visibility = Visibility.Visible;
         ImmersiveOverlay.IsHitTestVisible = true;
-        ImmersivePlayerView.SetOverlayVisible(true);
+        _playerView!.SetOverlayVisible(true);
+        _playerView.SetFullscreen(_appWindow?.Presenter.Kind == AppWindowPresenterKind.FullScreen);
+        // Reopening during slide-out must not inherit its offset or partial opacity,
+        // even when system animations have just been switched off.
         ElementCompositionPreview.SetIsTranslationEnabled(ImmersiveOverlay, true);
-
         var visual = ElementCompositionPreview.GetElementVisual(ImmersiveOverlay);
-        var compositor = visual.Compositor;
-        float slideFrom = (float)(RootLayout.ActualHeight > 100 ? RootLayout.ActualHeight : 840);
-
         visual.StopAnimation("Translation");
         visual.StopAnimation("Opacity");
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
+        visual.Opacity = 1;
+        if (!Motion.Enabled) return;
+
+        var compositor = visual.Compositor;
+        float slideFrom = (float)(RootLayout.ActualHeight > 100 ? RootLayout.ActualHeight : 840);
 
         var easeOut = compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1f), new Vector2(0.3f, 1f));
         var transAnim = compositor.CreateVector3KeyFrameAnimation();
@@ -260,10 +521,22 @@ public sealed partial class MainWindow : Window
     {
         if (!_isImmersiveOpen) return;
         _isImmersiveOpen = false;
+        (ContentFrame.Content as BrowsePage)?.UpdateRotation();
+        NavView.IsHitTestVisible = true;
+        if (_appWindow?.Presenter.Kind == AppWindowPresenterKind.FullScreen) ToggleFullscreenWindow();
+        SetTitleBar(AppTitleBar);
+        ApplyThemeFromSettings();
+        _playerView?.SetOverlayVisible(false);
+        _timeline.Reset();
         _immersiveAnimBatch?.Dispose();
         _immersiveAnimBatch = null;
 
         ImmersiveOverlay.IsHitTestVisible = false;
+        if (!Motion.Enabled)
+        {
+            ImmersiveOverlay.Visibility = Visibility.Collapsed;
+            return;
+        }
         ElementCompositionPreview.SetIsTranslationEnabled(ImmersiveOverlay, true);
 
         var visual = ElementCompositionPreview.GetElementVisual(ImmersiveOverlay);
@@ -291,9 +564,8 @@ public sealed partial class MainWindow : Window
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (!_isImmersiveOpen)
+                if (!_isImmersiveOpen && _immersiveAnimBatch == batch)
                 {
-                    ImmersivePlayerView.SetOverlayVisible(false);
                     ImmersiveOverlay.Visibility = Visibility.Collapsed;
                     visual.Properties.InsertVector3("Translation", Vector3.Zero);
                     visual.Opacity = 1f;
@@ -305,6 +577,7 @@ public sealed partial class MainWindow : Window
 
     private void ApplyThemeFromSettings()
     {
+        AppAccent.Apply(AppServices.Settings.Settings.AccentColor);
         var theme = AppServices.Settings.Settings.Theme switch
         {
             "Light" => ElementTheme.Light,
@@ -315,7 +588,7 @@ public sealed partial class MainWindow : Window
 
         if (_appWindow is not null && AppWindowTitleBar.IsCustomizationSupported())
         {
-            bool isDark = theme == ElementTheme.Dark || (theme == ElementTheme.Default && RootLayout.ActualTheme == ElementTheme.Dark);
+            bool isDark = _isImmersiveOpen || theme == ElementTheme.Dark || (theme == ElementTheme.Default && RootLayout.ActualTheme == ElementTheme.Dark);
             _appWindow.TitleBar.ButtonForegroundColor = isDark ? Colors.White : Colors.Black;
             _appWindow.TitleBar.ButtonInactiveForegroundColor = isDark
                 ? Windows.UI.Color.FromArgb(140, 255, 255, 255)
@@ -325,31 +598,45 @@ public sealed partial class MainWindow : Window
         RefreshLikeIcon();
     }
 
+    private async void ProfileButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!AppServices.Netease.IsLoggedIn) { await OpenLoginDialogAsync(); return; }
+        if (ContentFrame.Content is UserDetailPage { IsSelf: true }) return;
+        ContentFrame.Navigate(typeof(UserDetailPage));
+    }
+
+    private void UpdatePaneLayout()
+    {
+        bool expanded = NavView.IsPaneOpen;
+        PlaylistHeaderContent.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (expanded) PlaylistHeader.Icon = null;
+        else PlaylistHeader.Icon ??= CreateFluentIcon("FluentFontIconAdd");
+        ProfileName.Visibility = expanded && AppServices.Netease.IsLoggedIn
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void RefreshUserProfileUi()
     {
-        var user = AppServices.Netease.CurrentUser;
-        if (user is not null && AppServices.Netease.IsLoggedIn)
+        var user = AppServices.Netease.IsLoggedIn ? AppServices.Netease.CurrentUser : null;
+        ProfileName.Text = user?.Nickname ?? "";
+        UpdatePaneLayout();
+        var label = user?.Nickname ?? "扫码登录";
+        ToolTipService.SetToolTip(ProfileButton, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ProfileButton, label);
+        ProfileFallback.Text = user is null ? "登录" : "我的";
+        ProfileFallback.Visibility = Visibility.Visible;
+        AvatarCircle.Visibility = Visibility.Collapsed;
+        AvatarBrush.ImageSource = null;
+        if (string.IsNullOrWhiteSpace(user?.AvatarUrl)) return;
+        var image = new BitmapImage { DecodePixelWidth = 64 };
+        image.ImageOpened += (_, _) =>
         {
-            SidebarUserNameText.Text = user.Nickname;
-            if (!string.IsNullOrWhiteSpace(user.AvatarUrl))
-            {
-                SidebarUserAvatar.ProfilePicture = new BitmapImage(new Uri(user.AvatarUrl + "?param=80y80"));
-                SidebarUserAvatar.Visibility = Visibility.Visible;
-                NavUserProfile.Icon = null;
-            }
-            else
-            {
-                SidebarUserAvatar.Visibility = Visibility.Collapsed;
-                NavUserProfile.Icon = CreateFluentIcon("FluentFontIconPerson");
-            }
-        }
-        else
-        {
-            SidebarUserNameText.Text = "点击登录";
-            SidebarUserAvatar.ProfilePicture = null;
-            SidebarUserAvatar.Visibility = Visibility.Collapsed;
-            NavUserProfile.Icon = CreateFluentIcon("FluentFontIconPerson");
-        }
+            if (AvatarBrush.ImageSource != image) return;
+            ProfileFallback.Visibility = Visibility.Collapsed;
+            AvatarCircle.Visibility = Visibility.Visible;
+        };
+        AvatarBrush.ImageSource = image;
+        image.UriSource = new Uri(ImageUrlHelper.Resize(user.AvatarUrl, 64));
     }
 
     private async Task RefreshSidebarPlaylistsAsync()
@@ -379,7 +666,11 @@ public sealed partial class MainWindow : Window
 
     private void UpdatePlayPauseGlyph(bool playing)
     {
-        BarPlayPauseIcon.Glyph = GetFluentGlyph(playing ? "FluentFontIconPause" : "FluentFontIconPlayFilled");
+        var glyph = GetFluentGlyph(playing ? "FluentFontIconPause" : "FluentFontIconPlayFilled");
+        if (BarPlayPauseIcon.Glyph != glyph && !_isImmersiveOpen && _windowVisible)
+            Motion.Scale(BarPlayPauseIcon, 1, 260, 0.72f);
+        BarPlayPauseIcon.Glyph = glyph;
+        SyncProgress();
     }
 
     private void UpdateVolumeGlyph(double val)
@@ -392,41 +683,30 @@ public sealed partial class MainWindow : Window
 
     private void OnCurrentTrackChanged(TrackItem? track)
     {
-        _isUserSeeking = false;
-        if (track is null)
-        {
-            BarTitleText.Text = "未在播放";
-            BarArtistText.Text = "点击任意歌曲开始播放";
-            BarTimeSummaryText.Text = string.Empty;
-            BarSeekSlider.Value = 0;
-            QualityBadgeBtn.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        BarTitleText.Text = track.Name;
-        BarArtistText.Text = track.Subtitle;
-
-        if (!string.IsNullOrWhiteSpace(AppServices.Playback.CurrentQualityLabel))
-        {
-            QualityBadgeText.Text = AppServices.Playback.CurrentQualityLabel;
-            ToolTipService.SetToolTip(QualityBadgeBtn, AppServices.Playback.CurrentQualityFullName ?? AppServices.Playback.CurrentQualityLabel);
-            QualityBadgeBtn.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            QualityBadgeBtn.Visibility = Visibility.Collapsed;
-        }
-
-        if (!string.IsNullOrWhiteSpace(track.CoverUrl))
-            BarCoverImage.Source = new BitmapImage(new Uri(track.CoverUrl + "?param=150y150"));
-
+        _timeline.Reset();
+        BarTitleText.Text = track?.Name ?? "未在播放";
+        BarArtistText.Track = BarAlbumText.Track = track;
+        ApplyCoverToBar(AppServices.Playback.CurrentCoverLocalPath);
+        UpdateQuality();
         RefreshLikeIcon();
+        if (QueueBtn.Flyout.IsOpen) BindBarQueue();
+    }
+
+    private void UpdateQuality()
+    {
+        var quality = AppServices.Playback.CurrentQualityLabel;
+        QualityBadgeBtn.Visibility = quality is not null && PlaybackControlBar.ActualWidth >= 720
+            ? Visibility.Visible : Visibility.Collapsed;
+        QualityBadgeText.Text = quality ?? "";
+        ToolTipService.SetToolTip(QualityBadgeBtn, AppServices.Playback.CurrentQualityFullName ?? quality);
     }
 
     private void ApplyCoverToBar(string? localPath)
     {
-        if (!string.IsNullOrWhiteSpace(localPath) && File.Exists(localPath))
-            BarCoverImage.Source = new BitmapImage(new Uri(localPath));
+        var uri = new Uri(localPath ?? ImageUrlHelper.PlaceholderUri);
+        if ((BarCoverImage.Source as BitmapImage)?.UriSource == uri) return;
+        BarCoverImage.Source = new BitmapImage { DecodePixelWidth = 120, UriSource = uri };
+        if (localPath is not null && _windowVisible && !_isImmersiveOpen) Motion.FadeIn(BarCoverImage);
     }
 
     private void RefreshLikeIcon()
@@ -442,11 +722,24 @@ public sealed partial class MainWindow : Window
 
     private void RefreshQueueList()
     {
-        QueueHeaderText.Text = $"播放队列 ({AppServices.Playback.Queue.Count})";
-        QueueListView.ItemsSource = null;
-        QueueListView.ItemsSource = AppServices.Playback.Queue;
-        if (AppServices.Playback.CurrentIndex >= 0 && AppServices.Playback.CurrentIndex < AppServices.Playback.Queue.Count)
-            QueueListView.SelectedIndex = AppServices.Playback.CurrentIndex;
+        _queueDirty = true;
+        if (QueueBtn.Flyout.IsOpen) BindBarQueue();
+    }
+
+    private void BindBarQueue()
+    {
+        var playback = AppServices.Playback;
+        if (_queueDirty)
+        {
+            ClearBarQueueButton.IsEnabled = playback.Queue.Count > 0;
+            QueueHeaderText.Text = playback.Queue.Count == 0 ? "队列为空" : $"播放队列 ({playback.Queue.Count})";
+            QueueListView.ItemsSource = null;
+            QueueListView.ItemsSource = playback.Queue;
+            _queueDirty = false;
+        }
+        BarQueuePanel.Height = Math.Clamp(RootLayout.ActualHeight - 166, 140, 440);
+        QueueListView.SelectedIndex = playback.CurrentIndex;
+        if (playback.CurrentTrack is { } current) QueueListView.ScrollIntoView(current);
     }
 
     private void UpdatePlaybackModeIcon(PlaybackMode mode)
@@ -508,21 +801,6 @@ public sealed partial class MainWindow : Window
             : "桌面歌词已解锁，可拖动移动位置。");
     }
 
-    private void ProgressTimer_Tick(object? sender, object e)
-    {
-        var dur = AppServices.Playback.Duration;
-        var pos = AppServices.Playback.Position;
-        if (dur.TotalSeconds > 0 && !_isUserSeeking)
-        {
-            BarSeekSlider.Maximum = dur.TotalSeconds;
-            BarSeekSlider.Value = Math.Clamp(pos.TotalSeconds, 0, dur.TotalSeconds);
-            BarTimeSummaryText.Text = $"· {FormatTime(pos)} / {FormatTime(dur)}";
-        }
-    }
-
-    private static string FormatTime(TimeSpan ts) =>
-        ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"m\:ss");
-
     private async void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (_suppressNavEvent) return;
@@ -573,12 +851,6 @@ public sealed partial class MainWindow : Window
                     }
                 }
                 break;
-            case "user":
-                if (AppServices.Netease.IsLoggedIn)
-                    ContentFrame.Navigate(typeof(UserDetailPage));
-                else
-                    await OpenLoginDialogAsync();
-                break;
             case "settings": ContentFrame.Navigate(typeof(SettingsPage)); break;
         }
     }
@@ -589,8 +861,9 @@ public sealed partial class MainWindow : Window
         await loginDialog.ShowAsync();
     }
 
-    private async void CreatePlaylistBtn_Click(object sender, RoutedEventArgs e)
+    private async void NavView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
+        if (args.InvokedItemContainer != PlaylistHeader) return;
         if (!AppServices.Netease.IsLoggedIn)
         {
             ShowToast("请先登录后再新建歌单。", InfoBarSeverity.Warning);
@@ -652,11 +925,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void BackNavBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (ContentFrame.CanGoBack) ContentFrame.GoBack();
-    }
-
     private void OpenImmersiveBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_isImmersiveOpen) HideImmersiveOverlay();
@@ -704,7 +972,7 @@ public sealed partial class MainWindow : Window
     {
         if (e.ClickedItem is TrackItem track)
         {
-            int idx = AppServices.Playback.Queue.ToList().FindIndex(t => t.Id == track.Id);
+            int idx = AppServices.Playback.IndexOf(track);
             if (idx >= 0) _ = AppServices.Playback.PlayIndexAsync(idx);
         }
     }

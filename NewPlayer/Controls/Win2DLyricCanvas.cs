@@ -1,435 +1,357 @@
 using System.Diagnostics;
-using System.Numerics;
-using Microsoft.Graphics.Canvas;
-using Microsoft.Graphics.Canvas.Text;
-using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using NewPlayer.Models;
-using Windows.Foundation;
-using Windows.UI;
 
 namespace NewPlayer.Controls;
 
-/// <summary>
-/// Seamless alpha-transparent Win2D immersive lyric renderer using CanvasControl + CompositionTarget.Rendering
-/// (avoids SwapChainPanel-over-SwapChainPanel light-box compositing artifacts over FluidCoverBackground).
-/// </summary>
+/// <summary>Schedules lyric changes and gestures. Composition owns all motion between changes.</summary>
 public sealed class Win2DLyricCanvas : UserControl
 {
-    private readonly CanvasControl _canvas;
+    private readonly Grid _host = new();
+    private readonly Grid _canvas = new();
+    private readonly TextBlock _empty = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        FontSize = 20, Foreground = new SolidColorBrush(Colors.White), Opacity = 0.68,
+        Visibility = Visibility.Collapsed
+    };
     private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private double _lastFrameTimeSec;
+    private readonly DispatcherTimer _followTimer = new(), _lineTimer = new();
+    private readonly LyricScroll _scroll = new();
     private ParsedLyrics _lyrics = ParsedLyrics.Empty;
     private Func<TimeSpan>? _positionProvider;
-
-    private float _scrollY;
-    private float _scrollVelocity;
-    private float _targetScrollY;
-    private DateTimeOffset _manualScrollUntil = DateTimeOffset.MinValue;
-    private int _activeIndex = -1;
-    private int _hoveredIndex = -1;
-
-    private readonly List<LineLayoutCache> _layouts = [];
-    private float _lastLayoutWidth;
-    private float _lastLayoutHeight;
-    private bool _layoutsDirty = true;
-    private bool _isRenderingHooked;
-    private bool _overlayVisible;
+    private LyricSurface? _surface;
+    private XamlRoot? _attachedRoot;
+    private ListView? _textView;
+    private int _textIndex = -2, _active = -1, _hover = -1;
+    private bool _open, _playing, _disposed, _pendingLayout;
+    private double _rasterScale, _lastGesture, _sampleAt, _sampleMs;
+    private double Now => _clock.Elapsed.TotalSeconds;
+    private double PositionMs => _sampleMs + (_playing ? (Now - _sampleAt) * 1000 : 0);
+    private bool Visible => _open && !_disposed && IsLoaded;
 
     public bool ShowTranslation { get; set; } = true;
-    public bool ShowRomaji { get; set; } = false;
-    public string ScaleMode { get; set; } = "Auto"; // "Auto" | "Custom"
-    public int ScalePercent { get; set; } = 100;    // 60 ~ 180 (%)
-
+    public bool ShowRomaji { get; set; }
+    public string ScaleMode { get; set; } = "Auto";
+    public int ScalePercent { get; set; } = 100;
     public event Action<TimeSpan>? SeekRequested;
+    public event Action<bool>? BrowsingChanged;
 
     public Win2DLyricCanvas()
     {
-        Background = new SolidColorBrush(Colors.Transparent);
-
-        _canvas = new CanvasControl
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
+        Background = _host.Background = _canvas.Background = new SolidColorBrush(Colors.Transparent);
+        _host.Children.Add(_canvas);
+        _host.Children.Add(_empty);
+        Content = _host;
+        _canvas.SizeChanged += (_, _) => InvalidateStyle();
+        _canvas.PointerMoved += (_, e) =>
         {
-            ClearColor = Color.FromArgb(0, 0, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch
+            if (_scroll.Browsing && Now - _lastGesture < 0.265) return;
+            SetHover(HitTest(e.GetCurrentPoint(_canvas).Position.Y));
         };
-        _canvas.Draw += Canvas_Draw;
-        _canvas.PointerWheelChanged += Canvas_PointerWheelChanged;
-        _canvas.PointerMoved += Canvas_PointerMoved;
-        _canvas.PointerExited += (_, _) => _hoveredIndex = -1;
-        _canvas.PointerPressed += Canvas_PointerPressed;
-
-        Content = _canvas;
-        Loaded += (_, _) => HookRendering(_overlayVisible);
-        Unloaded += (_, _) =>
+        _canvas.PointerExited += (_, _) => SetHover(-1);
+        _canvas.Tapped += (_, e) =>
         {
-            HookRendering(false);
-            ClearLayouts();
-            _canvas.RemoveFromVisualTree();
+            int index = HitTest(e.GetPosition(_canvas).Y);
+            if (index < 0 || index >= _lyrics.Lines.Count) return;
+            SeekRequested?.Invoke(TimeSpan.FromMilliseconds(_lyrics.Lines[index].StartMs));
+            FollowPlayback();
+            e.Handled = true;
         };
-    }
-
-    public void SetOverlayVisible(bool visible)
-    {
-        _overlayVisible = visible;
-        HookRendering(visible && IsLoaded);
-        if (visible)
-            _canvas.Invalidate();
-    }
-
-    private void HookRendering(bool enable)
-    {
-        if (enable && !_isRenderingHooked)
+        _followTimer.Tick += (_, _) => ScheduleFollow();
+        _lineTimer.Tick += (_, _) =>
         {
-            _lastFrameTimeSec = _clock.Elapsed.TotalSeconds;
-            CompositionTarget.Rendering += OnCompositionRendering;
-            _isRenderingHooked = true;
-        }
-        else if (!enable && _isRenderingHooked)
+            _lineTimer.Stop();
+            if (Visible && _playing) UpdateLine(PositionMs, false);
+        };
+        Loaded += (_, _) =>
         {
-            CompositionTarget.Rendering -= OnCompositionRendering;
-            _isRenderingHooked = false;
+            if (_disposed) return;
+            _attachedRoot = XamlRoot;
+            _rasterScale = _attachedRoot.RasterizationScale;
+            _attachedRoot.Changed += RootChanged;
+            if (_open) Resume();
+        };
+        Unloaded += (_, _) => { DetachRoot(); Suspend(); };
+    }
+
+    private void RootChanged(XamlRoot root, XamlRootChangedEventArgs args)
+    {
+        if (_rasterScale == root.RasterizationScale) return;
+        _rasterScale = root.RasterizationScale;
+        InvalidateStyle();
+    }
+
+    private void DetachRoot()
+    {
+        if (_attachedRoot is not null) _attachedRoot.Changed -= RootChanged;
+        _attachedRoot = null;
+    }
+
+    public void Release()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        DetachRoot();
+        Suspend();
+    }
+
+    private void Suspend()
+    {
+        _lineTimer.Stop();
+        EndBrowsing();
+        _hover = -1;
+        _surface?.Dispose();
+        _surface = null;
+        if (_textView is not null)
+        {
+            _host.Children.Remove(_textView);
+            _textView = null;
         }
     }
 
-    private void OnCompositionRendering(object? sender, object e)
+    private void Resume()
     {
-        if (!_canvas.ReadyToDraw || ActualWidth <= 0 || ActualHeight <= 0 || Visibility != Visibility.Visible)
-            return;
-
-        double now = _clock.Elapsed.TotalSeconds;
-        float dt = Math.Clamp((float)(now - _lastFrameTimeSec), 0.001f, 0.05f);
-        _lastFrameTimeSec = now;
-
-        UpdatePhysics(dt);
-        _canvas.Invalidate();
+        Sample(_positionProvider?.Invoke() ?? TimeSpan.FromMilliseconds(PositionMs));
+        _active = _lyrics.FindActiveLineIndex((long)PositionMs);
+        InvalidateStyle();
+        ScheduleLine();
     }
 
     public void BindPositionProvider(Func<TimeSpan> provider) => _positionProvider = provider;
 
+    public void SetOverlayVisible(bool visible)
+    {
+        if (_open == visible || _disposed) return;
+        _open = visible;
+        if (!visible) Suspend();
+        else if (IsLoaded) Resume();
+    }
+
     public void SetLyrics(ParsedLyrics lyrics)
     {
-        _lyrics = lyrics ?? ParsedLyrics.Empty;
-        _activeIndex = -1;
-        _scrollY = 0;
-        _scrollVelocity = 0;
-        _targetScrollY = 0;
-        _layoutsDirty = true;
-        _canvas.Invalidate();
+        if (ReferenceEquals(_lyrics, lyrics)) return;
+        Suspend();
+        _lyrics = lyrics;
+        if (Visible) Resume();
+    }
+
+    public void SetPlaying(bool playing)
+    {
+        if (_playing == playing) return;
+        double position = PositionMs;
+        _playing = playing;
+        Sample(Visible && _positionProvider != null ? _positionProvider() : TimeSpan.FromMilliseconds(position));
+        if (Visible) UpdateLine(PositionMs, true);
+    }
+
+    private void Sample(TimeSpan position)
+    {
+        _sampleAt = Now;
+        _sampleMs = position.TotalMilliseconds;
+    }
+
+    public void RefreshPosition()
+    {
+        if (!Visible) return;
+        if (_positionProvider != null) Sample(_positionProvider());
+        UpdateLine(PositionMs, true);
+    }
+
+    public void SamplePosition(TimeSpan position)
+    {
+        if (!Visible) return;
+        double correction = position.TotalMilliseconds - PositionMs;
+        Sample(position);
+        // Keep the in-flight masks on the compositor. Rebuild only for a seek,
+        // a stalled media clock, or entry into a different line.
+        bool discontinuity = Math.Abs(correction) >= 120;
+        int current = _lyrics.FindActiveLineIndex((long)_sampleMs);
+        if (discontinuity || current > _active)
+            UpdateLine(_sampleMs, discontinuity);
+        else if (Math.Abs(correction) > 30) ScheduleLine();
+    }
+
+    private void UpdateLine(double ms, bool resync)
+    {
+        int next = _lyrics.FindActiveLineIndex((long)ms);
+        if (next != _active || resync)
+        {
+            _active = next;
+            if (_textView != null) UpdateTextView(TimeSpan.FromMilliseconds(ms));
+            else Render(resync: true);
+        }
+        ScheduleLine();
+    }
+
+    private void ScheduleLine()
+    {
+        _lineTimer.Stop();
+        if (!_playing || !Visible || _active + 1 >= _lyrics.Lines.Count) return;
+        double delay = _lyrics.Lines[_active + 1].StartMs - PositionMs;
+        _lineTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(delay, 1, 60000));
+        _lineTimer.Start();
     }
 
     public void InvalidateStyle()
     {
-        _layoutsDirty = true;
-        _canvas.Invalidate();
+        if (!Visible || _pendingLayout) return;
+        _pendingLayout = true;
+        // A layout pass can change width, height, DPI and preferences together.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _pendingLayout = false;
+            if (!Visible) return;
+            _surface?.Dispose();
+            _surface = null;
+            _empty.Text = _lyrics.IsInstrumental ? "纯音乐，请欣赏" : "暂无歌词";
+            _empty.Visibility = _lyrics.Lines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_textView != null) FillTextView();
+            else Render(resync: true, snap: true);
+        });
     }
 
-    private void ClearLayouts()
+    private void Render(bool resync = false, bool snap = false)
     {
-        foreach (var l in _layouts)
+        if (!Visible || _pendingLayout || _textView != null || _lyrics.Lines.Count == 0 ||
+            _canvas.ActualWidth < 1 || _canvas.ActualHeight < 1) return;
+        try
         {
-            l.MainLayout?.Dispose();
-            l.TransLayout?.Dispose();
-            l.RomaLayout?.Dispose();
-        }
-        _layouts.Clear();
-    }
-
-    private void RebuildLayouts(ICanvasResourceCreator creator, float width, float height)
-    {
-        ClearLayouts();
-        _lastLayoutWidth = width;
-        _lastLayoutHeight = height;
-        _layoutsDirty = false;
-
-        float usableWidth = MathF.Max(200f, width - 64f);
-        float mainFontSize;
-        if (string.Equals(ScaleMode, "Custom", StringComparison.OrdinalIgnoreCase))
-        {
-            float ratio = Math.Clamp(ScalePercent, 60, 180) / 100f;
-            mainFontSize = 27f * ratio;
-        }
-        else
-        {
-            // Responsive auto font size adapting cleanly to viewport width & height
-            mainFontSize = Math.Clamp(MathF.Min(width * 0.044f, height * 0.046f), 20f, 38f);
-        }
-        float subFontSize = MathF.Max(12f, mainFontSize * 0.62f);
-
-        using var mainFormat = new CanvasTextFormat
-        {
-            FontFamily = "Microsoft YaHei UI",
-            FontSize = mainFontSize,
-            FontWeight = FontWeights.Bold,
-            WordWrapping = CanvasWordWrapping.Wrap
-        };
-        using var subFormat = new CanvasTextFormat
-        {
-            FontFamily = "Microsoft YaHei UI",
-            FontSize = subFontSize,
-            FontWeight = FontWeights.Normal,
-            WordWrapping = CanvasWordWrapping.Wrap
-        };
-
-        float y = 0f;
-        for (int i = 0; i < _lyrics.Lines.Count; i++)
-        {
-            var line = _lyrics.Lines[i];
-            var mainLayout = new CanvasTextLayout(creator, line.Text, mainFormat, usableWidth, 400f);
-            float h = (float)mainLayout.LayoutBounds.Height + 6f;
-
-            CanvasTextLayout? transLayout = null;
-            if (ShowTranslation && !string.IsNullOrWhiteSpace(line.Translation))
+            if (_surface is null)
             {
-                transLayout = new CanvasTextLayout(creator, line.Translation, subFormat, usableWidth, 200f);
-                h += (float)transLayout.LayoutBounds.Height + 6f;
+                float font = ScaleMode == "Custom" ? 27f * Math.Clamp(ScalePercent, 60, 180) / 100f
+                    : (float)Math.Clamp(Math.Min(_canvas.ActualWidth * 0.056, _canvas.ActualHeight * 0.064), 20, 38);
+                _surface = new LyricSurface(_canvas, _lyrics, ShowTranslation, ShowRomaji, font);
+                snap = true;
             }
-
-            CanvasTextLayout? romaLayout = null;
-            if (ShowRomaji && !string.IsNullOrWhiteSpace(line.Romaji))
-            {
-                romaLayout = new CanvasTextLayout(creator, line.Romaji, subFormat, usableWidth, 200f);
-                h += (float)romaLayout.LayoutBounds.Height + 4f;
-            }
-
-            _layouts.Add(new LineLayoutCache
-            {
-                Line = line,
-                MainLayout = mainLayout,
-                TransLayout = transLayout,
-                RomaLayout = romaLayout,
-                TopY = y,
-                Height = h,
-                CurrentScale = 0.94f,
-                CurrentOpacity = 0.35f
-            });
-
-            y += h + 26f;
+            bool motion = Motion.Enabled;
+            _scroll.Track(_active, snap || !motion);
+            _surface.Update(_scroll.Target, _active, _scroll.Browsing, _hover, PositionMs,
+                _playing, resync, snap, motion, Now);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine(ex);
+            _surface?.Dispose();
+            _surface = null;
+            ShowTextView();
         }
     }
 
-    private void UpdatePhysics(float dt)
+    public void OnWheel(object sender, PointerRoutedEventArgs e)
     {
-        long posMs = (long)(_positionProvider?.Invoke().TotalMilliseconds ?? 0);
-
-        if (_lyrics.Lines.Count > 0)
-        {
-            int idx = _lyrics.FindActiveLineIndex(posMs);
-            _activeIndex = idx;
-
-            if (DateTimeOffset.UtcNow >= _manualScrollUntil && idx >= 0 && idx < _layouts.Count)
-            {
-                float viewportH = (float)ActualHeight;
-                float focusY = viewportH * 0.38f;
-                var active = _layouts[idx];
-                _targetScrollY = active.TopY + active.Height * 0.5f - focusY;
-            }
-        }
-
-        const float stiffness = 115f;
-        const float damping = 21.5f;
-        float displacement = _targetScrollY - _scrollY;
-        float accel = displacement * stiffness - _scrollVelocity * damping;
-        _scrollVelocity += accel * dt;
-        _scrollY += _scrollVelocity * dt;
-
-        for (int i = 0; i < _layouts.Count; i++)
-        {
-            var item = _layouts[i];
-            bool isActive = i == _activeIndex;
-            bool isHovered = i == _hoveredIndex;
-            int dist = _activeIndex >= 0 ? Math.Abs(i - _activeIndex) : i;
-
-            float targetScale = isActive ? 1.04f : (isHovered ? 0.98f : 0.93f);
-            float targetOpacity = isActive ? 1.0f : (isHovered ? 0.72f : MathF.Max(0.18f, 0.50f - dist * 0.075f));
-
-            float lerp = 1f - MathF.Exp(-10f * dt);
-            item.CurrentScale += (targetScale - item.CurrentScale) * lerp;
-            item.CurrentOpacity += (targetOpacity - item.CurrentOpacity) * lerp;
-        }
-    }
-
-    private void Canvas_Draw(CanvasControl sender, CanvasDrawEventArgs args)
-    {
-        var ds = args.DrawingSession;
-        float w = (float)sender.ActualWidth;
-        float h = (float)sender.ActualHeight;
-        if (w <= 0 || h <= 0) return;
-
-        if (_lyrics.Lines.Count == 0)
-        {
-            using var emptyFmt = new CanvasTextFormat
-            {
-                FontFamily = "Microsoft YaHei UI",
-                FontSize = 20f,
-                HorizontalAlignment = CanvasHorizontalAlignment.Center,
-                VerticalAlignment = CanvasVerticalAlignment.Center
-            };
-            ds.DrawText(_lyrics.IsInstrumental ? "纯音乐，请欣赏" : "暂无歌词", new Rect(0, 0, w, h),
-                Color.FromArgb(165, 235, 235, 240), emptyFmt);
-            return;
-        }
-
-        if (_layoutsDirty || MathF.Abs(w - _lastLayoutWidth) > 8f ||
-            (string.Equals(ScaleMode, "Auto", StringComparison.OrdinalIgnoreCase) && MathF.Abs(h - _lastLayoutHeight) > 12f))
-        {
-            RebuildLayouts(sender, w, h);
-        }
-
-        long posMs = (long)(_positionProvider?.Invoke().TotalMilliseconds ?? 0);
-        const float leftMargin = 28f;
-
-        for (int i = 0; i < _layouts.Count; i++)
-        {
-            var item = _layouts[i];
-            float drawY = item.TopY - _scrollY;
-            if (drawY + item.Height < -80f || drawY > h + 80f)
-                continue;
-
-            float edgeFactor = 1f;
-            if (drawY < 60f) edgeFactor = Math.Clamp((drawY + 40f) / 100f, 0f, 1f);
-            else if (drawY > h - 90f) edgeFactor = Math.Clamp((h - drawY + 20f) / 110f, 0f, 1f);
-
-            float alpha = Math.Clamp(item.CurrentOpacity * edgeFactor, 0f, 1f);
-            if (alpha <= 0.01f) continue;
-
-            byte aByte = (byte)(alpha * 255);
-            bool isActive = i == _activeIndex;
-
-            if (i == _hoveredIndex)
-            {
-                ds.FillRoundedRectangle(leftMargin - 12f, drawY - 6f, w - leftMargin * 2f + 16f, item.Height + 12f, 10f, 10f,
-                    Color.FromArgb(22, 255, 255, 255));
-            }
-
-            var prevTransform = ds.Transform;
-            ds.Transform = Matrix3x2.CreateScale(item.CurrentScale, new Vector2(leftMargin, drawY + item.Height * 0.5f));
-
-            if (isActive && item.MainLayout is not null)
-                DrawActiveKaraokeLine(ds, item, leftMargin, drawY, posMs, alpha);
-            else if (item.MainLayout is not null)
-                ds.DrawTextLayout(item.MainLayout, leftMargin, drawY, Color.FromArgb(aByte, 244, 244, 245));
-
-            float subY = drawY + (float)(item.MainLayout?.LayoutBounds.Height ?? 0) + 6f;
-            if (item.TransLayout is not null)
-            {
-                byte subA = (byte)(alpha * (isActive ? 215 : 165));
-                ds.DrawTextLayout(item.TransLayout, leftMargin, subY, Color.FromArgb(subA, 224, 224, 234));
-                subY += (float)item.TransLayout.LayoutBounds.Height + 4f;
-            }
-            if (item.RomaLayout is not null)
-            {
-                byte romaA = (byte)(alpha * 150);
-                ds.DrawTextLayout(item.RomaLayout, leftMargin, subY, Color.FromArgb(romaA, 200, 200, 215));
-            }
-
-            ds.Transform = prevTransform;
-        }
-    }
-
-    private static void DrawActiveKaraokeLine(
-        CanvasDrawingSession ds,
-        LineLayoutCache item,
-        float x,
-        float y,
-        long posMs,
-        float alpha)
-    {
-        var layout = item.MainLayout!;
-        byte dimA = (byte)(alpha * 115);
-        byte brightA = (byte)(alpha * 255);
-
-        ds.DrawTextLayout(layout, x, y, Color.FromArgb(dimA, 244, 244, 245));
-
-        if (item.Line.HasSyllables)
-        {
-            int charCursor = 0;
-            foreach (var syl in item.Line.Syllables)
-            {
-                int len = syl.Text.Length;
-                if (len <= 0) continue;
-
-                float sylProgress = syl.DurationMs <= 0
-                    ? (posMs >= syl.StartMs ? 1f : 0f)
-                    : Math.Clamp((posMs - syl.StartMs) / (float)syl.DurationMs, 0f, 1f);
-
-                if (sylProgress > 0f)
-                {
-                    var regions = layout.GetCharacterRegions(charCursor, len);
-                    foreach (var reg in regions)
-                    {
-                        var b = reg.LayoutBounds;
-                        float clipW = (float)b.Width * sylProgress;
-                        var clipRect = new Rect(x + b.X - 1, y + b.Y - 4, clipW + 2, b.Height + 8);
-                        using var layer = ds.CreateLayer(1f, clipRect);
-                        ds.DrawTextLayout(layout, x, y, Color.FromArgb(brightA, 255, 255, 255));
-                    }
-                }
-                charCursor += len;
-            }
-        }
-        else
-        {
-            float progress = Math.Clamp((posMs - item.Line.StartMs) / (float)Math.Max(300, item.Line.DurationMs), 0f, 1f);
-            var bounds = layout.LayoutBounds;
-            var clipRect = new Rect(x - 2, y - 4, (bounds.Width + 6) * progress, bounds.Height + 12);
-            using var layer = ds.CreateLayer(1f, clipRect);
-            ds.DrawTextLayout(layout, x, y, Color.FromArgb(brightA, 255, 255, 255));
-        }
-    }
-
-    private void Canvas_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
-    {
-        var delta = e.GetCurrentPoint(_canvas).Properties.MouseWheelDelta;
-        _manualScrollUntil = DateTimeOffset.UtcNow.AddSeconds(3.5);
-        float maxScroll = _layouts.Count > 0 ? _layouts[^1].TopY : 0f;
-        _targetScrollY = Math.Clamp(_targetScrollY - delta * 0.85f, -120f, maxScroll);
+        if (!Visible || _textView != null || _lyrics.Lines.Count == 0) return;
+        var input = e.GetCurrentPoint(_canvas).Properties;
+        if (input.IsHorizontalMouseWheel || input.MouseWheelDelta == 0) return;
         e.Handled = true;
+        ScrollBy(input.MouseWheelDelta);
     }
 
-    private void Canvas_PointerMoved(object sender, PointerRoutedEventArgs e)
+    internal void ScrollBy(int delta)
     {
-        var pt = e.GetCurrentPoint(_canvas).Position;
-        _hoveredIndex = HitTestLine((float)pt.Y);
-    }
-
-    private void Canvas_PointerPressed(object sender, PointerRoutedEventArgs e)
-    {
-        var pt = e.GetCurrentPoint(_canvas).Position;
-        int idx = HitTestLine((float)pt.Y);
-        if (idx >= 0 && idx < _layouts.Count)
+        if (!Visible || _textView != null || _lyrics.Lines.Count == 0) return;
+        double now = Now;
+        bool starting = !_scroll.Browsing;
+        if (starting) _scroll.Track(_active, true);
+        else _scroll.Advance(now - _lastGesture);
+        _lastGesture = now;
+        _scroll.Wheel(delta, _lyrics.Lines.Count, now);
+        _hover = -1;
+        if (starting)
         {
-            _manualScrollUntil = DateTimeOffset.MinValue;
-            SeekRequested?.Invoke(TimeSpan.FromMilliseconds(_layouts[idx].Line.StartMs));
+            BrowsingChanged?.Invoke(true);
+            ScheduleFollow();
         }
+        Render();
     }
 
-    private int HitTestLine(float pointerY)
+    private void ScheduleFollow()
     {
-        float contentY = pointerY + _scrollY;
-        for (int i = 0; i < _layouts.Count; i++)
+        _followTimer.Stop();
+        double remaining = _scroll.Remaining(Now);
+        if (remaining <= 0) { FollowPlayback(); return; }
+        _followTimer.Interval = TimeSpan.FromSeconds(Math.Max(0.016, remaining));
+        _followTimer.Start();
+    }
+
+    public void FollowPlayback()
+    {
+        EndBrowsing();
+        Render();
+    }
+
+    private void EndBrowsing()
+    {
+        _followTimer.Stop();
+        if (!_scroll.Browsing) return;
+        _scroll.Follow();
+        BrowsingChanged?.Invoke(false);
+    }
+
+    private int HitTest(double y) => _surface?.HitTest(y, Now) ?? -1;
+
+    private void SetHover(int index)
+    {
+        if (_hover == index) return;
+        _hover = index;
+        Render();
+    }
+
+    private void ShowTextView()
+    {
+        EndBrowsing();
+        _textView = new ListView
         {
-            var l = _layouts[i];
-            if (contentY >= l.TopY - 8f && contentY <= l.TopY + l.Height + 8f)
-                return i;
-        }
-        return -1;
+            Background = new SolidColorBrush(Colors.Transparent), Foreground = new SolidColorBrush(Colors.White),
+            FontSize = 20, IsItemClickEnabled = true, IsTabStop = false
+        };
+        _textView.ItemClick += (_, e) =>
+        {
+            if (e.ClickedItem is TextBlock { Tag: LyricLine line })
+                SeekRequested?.Invoke(TimeSpan.FromMilliseconds(line.StartMs));
+        };
+        _host.Children.Add(_textView);
+        FillTextView();
     }
 
-    private sealed class LineLayoutCache
+    private void FillTextView()
     {
-        public required LyricLine Line { get; init; }
-        public CanvasTextLayout? MainLayout { get; init; }
-        public CanvasTextLayout? TransLayout { get; init; }
-        public CanvasTextLayout? RomaLayout { get; init; }
-        public float TopY { get; init; }
-        public float Height { get; init; }
-        public float CurrentScale { get; set; }
-        public float CurrentOpacity { get; set; }
+        if (_textView is null) return;
+        _textIndex = -2;
+        _textView.Items.Clear();
+        double fontSize = ScaleMode == "Custom" ? 24 * Math.Clamp(ScalePercent, 60, 180) / 100d : 24;
+        foreach (var line in _lyrics.Lines)
+        {
+            string text = line.Text;
+            if (ShowTranslation && !string.IsNullOrWhiteSpace(line.Translation)) text += "\n" + line.Translation;
+            if (ShowRomaji && !string.IsNullOrWhiteSpace(line.Romaji)) text += "\n" + line.Romaji;
+            _textView.Items.Add(new TextBlock
+            {
+                Tag = line, Text = text, Opacity = 0.6, TextWrapping = TextWrapping.Wrap,
+                FontSize = fontSize, Margin = new Thickness(6, 10, 6, 10)
+            });
+        }
+        if (_lyrics.Lines.Count == 0)
+            _textView.Items.Add(_lyrics.IsInstrumental ? "纯音乐，请欣赏" : "暂无歌词");
+        UpdateTextView(TimeSpan.FromMilliseconds(PositionMs));
+    }
+
+    private void UpdateTextView(TimeSpan time)
+    {
+        if (!_open || _textView is null) return;
+        int active = _lyrics.FindActiveLineIndex((long)time.TotalMilliseconds);
+        if (_textIndex == active) return;
+        if (_textIndex >= 0 && _textView.Items[_textIndex] is TextBlock old) old.Opacity = 0.6;
+        _textView.SelectedIndex = _textIndex = active;
+        if (active < 0) return;
+        var current = (TextBlock)_textView.Items[active];
+        current.Opacity = 1;
+        _textView.ScrollIntoView(current);
     }
 }

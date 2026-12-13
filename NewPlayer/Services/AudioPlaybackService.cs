@@ -1,3 +1,5 @@
+using Microsoft.UI.Dispatching;
+using System.Runtime.InteropServices;
 using Windows.Devices.Enumeration;
 using Windows.Media;
 using Windows.Media.Core;
@@ -18,11 +20,14 @@ public sealed class AudioPlaybackService : IDisposable
     private readonly SettingsService _settings;
     private readonly DiskCacheService _cache;
     private readonly MediaPlayer _player;
+    private readonly DispatcherQueue _ui = DispatcherQueue.GetForCurrentThread();
+    private volatile bool _disposed;
     private readonly List<TrackItem> _queue = [];
     private int _currentIndex = -1;
     private bool _isPersonalFm;
     private string _fmMode = "DEFAULT";
     private CancellationTokenSource? _loadCts;
+    private TimeSpan? _previewPosition;
 
     public IReadOnlyList<TrackItem> Queue => _queue;
     public int CurrentIndex => _currentIndex;
@@ -32,16 +37,33 @@ public sealed class AudioPlaybackService : IDisposable
     public string? CurrentQualityLabel { get; private set; }
     public string? CurrentQualityFullName { get; private set; }
     public bool IsPersonalFmMode => _isPersonalFm;
-    public bool IsPlaying => _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+    internal bool IsPreview => _previewPosition.HasValue;
+    public bool IsPlaying => !_disposed && _player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
     public bool IsBuffering => _player.PlaybackSession.PlaybackState is MediaPlaybackState.Buffering or MediaPlaybackState.Opening;
-    public TimeSpan Position => _player.PlaybackSession.Position;
+    public TimeSpan Position
+    {
+        get
+        {
+            if (_disposed) return TimeSpan.Zero;
+            if (_previewPosition is { } preview) return preview;
+            try { return _player.PlaybackSession.Position; }
+            catch (COMException) { return TimeSpan.Zero; } // Media Foundation can abort reads during a source change.
+            catch (ObjectDisposedException) { return TimeSpan.Zero; }
+        }
+    }
     public TimeSpan Duration
     {
         get
         {
-            var d = _player.PlaybackSession.NaturalDuration;
-            if (d > TimeSpan.Zero && d != TimeSpan.MaxValue) return d;
-            return CurrentTrack is not null ? TimeSpan.FromMilliseconds(CurrentTrack.DurationMs) : TimeSpan.Zero;
+            if (_disposed) return TimeSpan.Zero;
+            try
+            {
+                var d = _player.PlaybackSession.NaturalDuration;
+                if (d > TimeSpan.Zero && d != TimeSpan.MaxValue) return d;
+            }
+            catch (COMException) { } // E_ABORT while opening or replacing a stream.
+            catch (ObjectDisposedException) { return TimeSpan.Zero; }
+            return TimeSpan.FromMilliseconds(Math.Max(0, CurrentTrack?.DurationMs ?? 0));
         }
     }
 
@@ -70,6 +92,8 @@ public sealed class AudioPlaybackService : IDisposable
 
     public event Action<TrackItem?>? CurrentTrackChanged;
     public event Action<bool>? PlaybackStateChanged;
+    public event Action? SeekCompleted;
+    public event Action? QualityChanged;
     public event Action<ParsedLyrics>? LyricsChanged;
     public event Action<string?>? CoverReady;
     public event Action? QueueChanged;
@@ -99,7 +123,11 @@ public sealed class AudioPlaybackService : IDisposable
         smtc.IsPreviousEnabled = true;
         smtc.ButtonPressed += Smtc_ButtonPressed;
 
-        _player.MediaEnded += (_, _) => _ = NextAsync(autoAdvance: true);
+        _player.MediaEnded += (_, _) => _ui.TryEnqueue(() =>
+        {
+            if (!_disposed && _player.Source is not null) _ = NextAsync(autoAdvance: true);
+        });
+        _player.PlaybackSession.SeekCompleted += (_, _) => SeekCompleted?.Invoke();
         _player.MediaFailed += (_, args) =>
         {
             PlaybackStatusMessage?.Invoke($"播放失败: {args.ErrorMessage}");
@@ -107,6 +135,7 @@ public sealed class AudioPlaybackService : IDisposable
         };
         _player.PlaybackSession.PlaybackStateChanged += (_, _) =>
         {
+            if (_disposed) return;
             UpdateSmtcState();
             PlaybackStateChanged?.Invoke(IsPlaying);
         };
@@ -117,6 +146,7 @@ public sealed class AudioPlaybackService : IDisposable
         {
             _queue.AddRange(saved.Tracks);
             _currentIndex = Math.Clamp(saved.CurrentIndex, 0, _queue.Count - 1);
+            _previewPosition = TimeSpan.Zero;
         }
 
         _ = ApplyAudioDeviceAsync(_settings.Settings.AudioDeviceId);
@@ -165,9 +195,7 @@ public sealed class AudioPlaybackService : IDisposable
 
         if (_queue.Count == 0)
         {
-            _currentIndex = -1;
-            _player.Pause();
-            CurrentTrackChanged?.Invoke(null);
+            ClearQueue();
             return;
         }
 
@@ -219,9 +247,8 @@ public sealed class AudioPlaybackService : IDisposable
         _queue.RemoveAt(index);
         if (_queue.Count == 0)
         {
-            _currentIndex = -1;
-            _player.Pause();
-            CurrentTrackChanged?.Invoke(null);
+            ClearQueue();
+            return;
         }
         else if (index < _currentIndex)
         {
@@ -240,8 +267,16 @@ public sealed class AudioPlaybackService : IDisposable
     {
         _queue.Clear();
         _currentIndex = -1;
+        _previewPosition = null;
         _isPersonalFm = false;
-        _player.Pause();
+        CancelLoad();
+        ReleaseSource();
+        CurrentLyrics = ParsedLyrics.Empty;
+        CurrentCoverLocalPath = CurrentQualityLabel = CurrentQualityFullName = null;
+        LyricsChanged?.Invoke(CurrentLyrics);
+        CoverReady?.Invoke(null);
+        _player.SystemMediaTransportControls.DisplayUpdater.ClearAll();
+        _player.SystemMediaTransportControls.DisplayUpdater.Update();
         _settings.SaveQueue(_queue, _currentIndex);
         QueueChanged?.Invoke();
         CurrentTrackChanged?.Invoke(null);
@@ -252,7 +287,7 @@ public sealed class AudioPlaybackService : IDisposable
         if (CurrentTrack is null) return;
         if (_player.Source is null)
         {
-            _ = LoadAndPlayCurrentAsync();
+            _ = LoadAndPlayCurrentAsync(_previewPosition);
             return;
         }
         if (IsPlaying) _player.Pause();
@@ -261,38 +296,25 @@ public sealed class AudioPlaybackService : IDisposable
 
     public void Seek(TimeSpan position)
     {
+        if (_disposed || (!IsPreview && _player.Source is null)) return;
         var dur = Duration;
         if (dur <= TimeSpan.Zero) return;
         var target = position < TimeSpan.Zero ? TimeSpan.Zero : (position > dur ? dur : position);
+        // A restored queue has a duration but no media source until the user presses Play.
+        if (IsPreview)
+        {
+            _previewPosition = target;
+            SeekCompleted?.Invoke();
+            return;
+        }
         _player.PlaybackSession.Position = target;
     }
 
     public void SetPlaybackMode(PlaybackMode mode) => Mode = mode;
 
-    public void RemoveFromQueue(string trackId)
-    {
-        int idx = _queue.FindIndex(t => t.Id == trackId);
-        if (idx < 0) return;
-        bool removedCurrent = idx == _currentIndex;
-        _queue.RemoveAt(idx);
-        if (_queue.Count == 0)
-        {
-            _currentIndex = -1;
-            _player.Pause();
-            CurrentTrackChanged?.Invoke(null);
-        }
-        else if (idx < _currentIndex)
-        {
-            _currentIndex--;
-        }
-        else if (removedCurrent)
-        {
-            _currentIndex = Math.Min(_currentIndex, _queue.Count - 1);
-            _ = LoadAndPlayCurrentAsync();
-        }
-        _settings.SaveQueue(_queue, _currentIndex);
-        QueueChanged?.Invoke();
-    }
+    public int IndexOf(TrackItem track) => _queue.IndexOf(track);
+
+    public void RemoveFromQueue(string trackId) => RemoveFromQueue(_queue.FindIndex(t => t.Id == trackId));
 
     public void CyclePlaybackMode()
     {
@@ -325,7 +347,9 @@ public sealed class AudioPlaybackService : IDisposable
             }
             else
             {
+                var previous = CurrentTrack;
                 var more = await _netease.GetPersonalFmAsync(_fmMode);
+                if (_disposed || !_isPersonalFm || CurrentTrack != previous) return;
                 if (more.Count > 0)
                 {
                     _queue.AddRange(more);
@@ -381,14 +405,63 @@ public sealed class AudioPlaybackService : IDisposable
         await LoadAndPlayCurrentAsync(resumePosition: pos);
     }
 
+    private void CancelLoad()
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        _loadCts = null;
+    }
+
+    private void ReleaseSource()
+    {
+        if (_player.Source is not { } source) return;
+        _player.Pause();
+        _player.Source = null;
+        (source as IDisposable)?.Dispose();
+    }
+
+    // Restore artwork and lyrics without starting playback or recording a history entry.
+    public void RestorePreview()
+    {
+        if (CurrentTrack is not { } track || _loadCts is not null) return;
+        _loadCts = new CancellationTokenSource();
+        _ = LoadCoverAsync(track, _loadCts.Token);
+        _ = LoadLyricsAsync(track, _loadCts.Token, cachedOnly: true);
+    }
+
+    private async Task LoadCoverAsync(TrackItem track, CancellationToken token)
+    {
+        var path = await _cache.GetOrFetchCoverPathAsync(track.CoverUrl, 400, token);
+        if (token.IsCancellationRequested || track != CurrentTrack) return;
+        CurrentCoverLocalPath = path;
+        CoverReady?.Invoke(path);
+        if (_player.Source is not null) UpdateSmtcMetadata(track, path);
+    }
+
+    private async Task LoadLyricsAsync(TrackItem track, CancellationToken token, bool cachedOnly)
+    {
+        ParsedLyrics lyrics;
+        try
+        {
+            lyrics = await Task.Run(() => _netease.GetLyricsAsync(track.Id, cachedOnly), token);
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception) { lyrics = ParsedLyrics.Empty; }
+        if (token.IsCancellationRequested || track != CurrentTrack) return;
+        CurrentLyrics = lyrics;
+        LyricsChanged?.Invoke(lyrics);
+    }
+
     private async Task LoadAndPlayCurrentAsync(TimeSpan? resumePosition = null)
     {
         var track = CurrentTrack;
         if (track is null) return;
 
-        _loadCts?.Cancel();
-        var cts = new CancellationTokenSource();
-        _loadCts = cts;
+        _previewPosition = null;
+        CancelLoad();
+        ReleaseSource();
+        _loadCts = new CancellationTokenSource();
+        var token = _loadCts.Token;
 
         _settings.SaveQueue(_queue, _currentIndex);
         _settings.RecordHistory(track);
@@ -403,26 +476,11 @@ public sealed class AudioPlaybackService : IDisposable
 
         // Fetch stream URL, lyrics, and album cover concurrently
         var urlTask = _netease.GetSongUrlAsync(track.Id);
-        var lyricTask = _netease.GetLyricsAsync(track.Id);
-        var coverTask = _cache.GetOrFetchCoverPathAsync(track.CoverUrl, 400, cts.Token);
-
-        _ = coverTask.ContinueWith(t =>
-        {
-            if (cts.IsCancellationRequested || t.IsFaulted) return;
-            CurrentCoverLocalPath = t.Result;
-            CoverReady?.Invoke(t.Result);
-            UpdateSmtcMetadata(track, t.Result);
-        });
-
-        _ = lyricTask.ContinueWith(t =>
-        {
-            if (cts.IsCancellationRequested || t.IsFaulted) return;
-            CurrentLyrics = t.Result;
-            LyricsChanged?.Invoke(t.Result);
-        });
+        _ = LoadLyricsAsync(track, token, cachedOnly: false);
+        _ = LoadCoverAsync(track, token);
 
         var (url, actualLevel, isTrial, err) = await urlTask;
-        if (cts.IsCancellationRequested) return;
+        if (token.IsCancellationRequested || track != CurrentTrack) return;
 
         if (string.IsNullOrWhiteSpace(url))
         {
@@ -435,14 +493,13 @@ public sealed class AudioPlaybackService : IDisposable
         CurrentQualityFullName = isTrial
             ? $"{AudioQualityHelper.ToChineseName(resolvedLevel)} (试听)"
             : AudioQualityHelper.ToChineseName(resolvedLevel);
-        CurrentTrackChanged?.Invoke(track);
+        QualityChanged?.Invoke();
 
         try
         {
-            var oldSource = _player.Source as IDisposable;
             var source = MediaSource.CreateFromUri(new Uri(url));
             _player.Source = source;
-            oldSource?.Dispose();
+            UpdateSmtcMetadata(track, CurrentCoverLocalPath);
             if (resumePosition is { TotalMilliseconds: > 500 } pos)
                 _player.PlaybackSession.Position = pos;
             _player.Play();
@@ -455,10 +512,17 @@ public sealed class AudioPlaybackService : IDisposable
 
     private void Smtc_ButtonPressed(SystemMediaTransportControls sender, SystemMediaTransportControlsButtonPressedEventArgs args)
     {
-        switch (args.Button)
+        var button = args.Button;
+        _ui.TryEnqueue(() => HandleMediaButton(button));
+    }
+
+    private void HandleMediaButton(SystemMediaTransportControlsButton button)
+    {
+        if (_disposed) return;
+        switch (button)
         {
             case SystemMediaTransportControlsButton.Play:
-                _player.Play();
+                if (!IsPlaying) TogglePlayPause();
                 break;
             case SystemMediaTransportControlsButton.Pause:
                 _player.Pause();
@@ -511,7 +575,11 @@ public sealed class AudioPlaybackService : IDisposable
 
     public void Dispose()
     {
-        _loadCts?.Cancel();
+        if (_disposed) return;
+        _disposed = true;
+        CancelLoad();
+        _player.SystemMediaTransportControls.ButtonPressed -= Smtc_ButtonPressed;
+        ReleaseSource();
         _player.Dispose();
     }
 }

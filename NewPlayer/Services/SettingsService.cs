@@ -11,6 +11,10 @@ public sealed class SettingsService
     public string SettingsPath => Path.Combine(DataDirectory, "settings.json");
     public string SessionPath => Path.Combine(DataDirectory, "session.json");
     public string HistoryPath => Path.Combine(DataDirectory, "history.json");
+    private string SearchesPath => Path.Combine(DataDirectory, "searches.json");
+    public List<string> LoadRecentSearches() => LoadJson<List<string>>(SearchesPath) ?? [];
+    public void SaveRecentSearches(List<string> searches) => SaveJson(SearchesPath, searches);
+
     public string QueuePath => Path.Combine(DataDirectory, "queue.json");
 
     public AppSettings Settings { get; private set; }
@@ -21,7 +25,7 @@ public sealed class SettingsService
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true,
+        IgnoreReadOnlyProperties = true,
         PropertyNameCaseInsensitive = true,
         AllowTrailingCommas = true,
         ReadCommentHandling = JsonCommentHandling.Skip
@@ -88,8 +92,8 @@ public sealed class SettingsService
         // Keep queue snapshot compact
         var snapshot = new QueueSnapshot
         {
-            Tracks = tracks.Take(500).ToList(),
-            CurrentIndex = currentIndex
+            Tracks = tracks.Skip(Math.Max(0, currentIndex - 499)).Take(500).ToList(),
+            CurrentIndex = Math.Min(currentIndex, 499)
         };
         SaveJson(QueuePath, snapshot);
     }

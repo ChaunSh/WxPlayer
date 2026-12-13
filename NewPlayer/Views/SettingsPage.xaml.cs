@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using NewPlayer.Controls;
 using NewPlayer.Models;
 using NewPlayer.Services;
 using Windows.Storage.Pickers;
@@ -67,6 +68,7 @@ public sealed partial class SettingsPage : Page
 
             // General & Audio
             SelectComboByTag(ThemeCombo, s.Theme);
+            RefreshAccentOptions();
             SelectComboByTag(QualityCombo, s.PreferredQuality);
             SelectComboByTag(LyricScaleModeCombo, s.PlayerLyricScaleMode);
             LyricScaleSlider.Value = Math.Clamp(s.PlayerLyricScalePercent, 60, 180);
@@ -309,6 +311,85 @@ public sealed partial class SettingsPage : Page
             }
         }
         if (box.Items.Count > 0) box.SelectedIndex = 0;
+    }
+
+    private static readonly (string Name, string Hex)[] AccentChoices =
+    [
+        ("海蓝", "#2879DB"), ("靛青", "#5755D9"), ("紫藤", "#9852CB"), ("玫瑰", "#C84282"),
+        ("珊瑚", "#D7484E"), ("琥珀", "#E58722"), ("青叶", "#378156"), ("松石", "#009688")
+    ];
+
+    private void RefreshAccentOptions()
+    {
+        var selected = AccentRgb.Parse(AppServices.Settings.Settings.AccentColor);
+        AccentLabel.Text = selected is { } rgb
+            ? AccentChoices.FirstOrDefault(c => c.Hex == rgb.Hex).Name ?? rgb.Hex
+            : "默认 · 青绿";
+        AccentSample.Fill = new SolidColorBrush(AppAccent.ColorOf(selected ?? new AccentRgb(77, 182, 172)));
+        ResetAccentButton.IsEnabled = selected.HasValue;
+        if (AccentOptions.Children.Count == 0)
+        {
+            foreach (var (name, hex) in AccentChoices)
+            {
+                var color = ParseColor(hex);
+                var chip = new Button
+                {
+                    Tag = hex, Width = 34, Height = 34, Padding = new Thickness(3),
+                    CornerRadius = new CornerRadius(17), BorderThickness = new Thickness(2),
+                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    Content = new Border
+                    {
+                        Background = new SolidColorBrush(color), CornerRadius = new CornerRadius(12),
+                        Width = 24, Height = 24
+                    }
+                };
+                ToolTipService.SetToolTip(chip, name);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, name);
+                chip.Click += (_, _) => SetAccent(hex);
+                AccentOptions.Children.Add(chip);
+            }
+        }
+        foreach (Button chip in AccentOptions.Children)
+            chip.BorderBrush = (chip.Tag as string) == selected?.Hex
+                ? ((Border)chip.Content).Background
+                : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+    }
+
+    private void SetAccent(string? hex)
+    {
+        AppServices.Settings.Settings.AccentColor = hex;
+        AppServices.Settings.SaveSettings();
+        RefreshAccentOptions();
+    }
+
+    private void ResetAccent_Click(object sender, RoutedEventArgs e) => SetAccent(null);
+
+    private void CustomAccent_Click(object sender, RoutedEventArgs e)
+    {
+        // Instantiate the picker only when the user opens it.
+        var picker = new ColorPicker
+        {
+            Color = ((SolidColorBrush)AccentSample.Fill).Color,
+            IsAlphaEnabled = false, IsHexInputVisible = true, IsColorChannelTextInputVisible = true
+        };
+        var apply = new Button
+        {
+            Content = "应用主题色", HorizontalAlignment = HorizontalAlignment.Stretch,
+            Style = (Style)Application.Current.Resources["TealPillButtonStyle"]
+        };
+        var panel = new StackPanel { Spacing = 12, Children = { picker, apply } };
+        var flyout = new Flyout { Content = new ScrollViewer
+        {
+            Content = panel, MaxHeight = Math.Max(200, XamlRoot.Size.Height - 100),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        } };
+        apply.Click += (_, _) =>
+        {
+            var c = picker.Color;
+            SetAccent(new AccentRgb(c.R, c.G, c.B).Hex);
+            flyout.Hide();
+        };
+        flyout.ShowAt(CustomAccentButton);
     }
 
     private void GeneralSetting_Changed(object sender, SelectionChangedEventArgs e)

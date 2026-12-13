@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:NewPlayer.Controls"
              xmlns:models="using:NewPlayer.Models"
+             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
              RequestedTheme="Dark">
     <UserControl.Resources>
         <!-- Exact LyricEase DefaultLyricEaseToggleButtonStyle for dark PlaybackDetailView -->
@@ -88,20 +89,28 @@
         </Style>
     </UserControl.Resources>
 
-    <Grid>
-        <!-- Exact LyricEase HoarFluidPanel equivalent (Win2D Fluid Blurred Album Cover) -->
+    <Grid x:Name="PlayerRoot" Background="#151922" SizeChanged="PlayerRoot_SizeChanged">
         <controls:FluidCoverBackground x:Name="FluidBg" />
 
         <!-- Subtle dark veil matching LyricEase RootCanvas scrim -->
-        <Border Background="#38000000" IsHitTestVisible="False" />
+        <Border IsHitTestVisible="False">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0.35,1">
+                    <GradientStop Offset="0" Color="#6B090912" />
+                    <GradientStop Offset="0.54" Color="#860A0A13" />
+                    <GradientStop Offset="1" Color="#B1080911" />
+                </LinearGradientBrush>
+            </Border.Background>
+            <!-- Apply dither after dimming, below the foreground UI. -->
+            <controls:BackgroundDither />
+        </Border>
 
-        <!-- Exact LyricEase CollapsePlaybackFrameButton (50x50, FluentFontIconChevronDown, ESC accelerator) -->
-        <Button Click="CollapseBtn_Click"
+        <Button x:Name="CollapseBtn" Click="CollapseBtn_Click" AutomationProperties.Name="收起播放页"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
-                Margin="0,10,0,0"
+                Margin="0,0,0,0"
                 Width="50" Height="50"
-                CornerRadius="25"
+                CornerRadius="6"
                 Background="Transparent"
                 BorderThickness="0"
                 Padding="0"
@@ -110,43 +119,52 @@
             <Button.KeyboardAccelerators>
                 <KeyboardAccelerator Key="Escape" />
             </Button.KeyboardAccelerators>
-            <FontIcon FontFamily="{StaticResource FluentIcons}"
-                      Glyph="{StaticResource FluentFontIconChevronDown}"
+            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconChevronDown}"
                       FontSize="20" Foreground="#CCFFFFFF" />
         </Button>
 
-        <!-- Exact LyricEase Two-Column PlaybackDetailView Layout -->
-        <Grid Margin="60,56,60,32" ColumnSpacing="56">
+        <Grid x:Name="Stage" Margin="40,52,40,24" ColumnSpacing="32">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition x:Name="CompactTransportRow" Height="0" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="44*" />
+                <ColumnDefinition x:Name="CoreColumn" Width="44*" />
                 <ColumnDefinition Width="56*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Left Column: Exact LyricEase 400px TrackInfo + Cover + Timeline + Controls -->
-            <StackPanel Grid.Column="0" Width="400" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14">
-                <!-- Album Cover (CornerRadius 8, subtle shadow border) -->
-                <Border CornerRadius="8" Width="376" Height="376" HorizontalAlignment="Center"
+            <StackPanel x:Name="Transport" Grid.Column="0" MaxWidth="424"
+                        HorizontalAlignment="Stretch" VerticalAlignment="Center" Spacing="12">
+                <Border x:Name="CoverFrame" CornerRadius="8" Width="320" Height="320"
+                        HorizontalAlignment="Center"
                         Background="#22FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1">
-                    <Image x:Name="BigCoverImage"
-                           Source="ms-appx:///Assets/Placeholders/AlbumCoverPlaceholder.png"
-                           Stretch="UniformToFill" />
+                    <Border.Shadow><ThemeShadow /></Border.Shadow>
+                    <Image x:Name="BigCoverImage" Source="ms-appx:///Assets/Placeholders/AlbumCoverPlaceholder.png"
+                           ImageOpened="BigCoverImage_ImageOpened" Stretch="UniformToFill" />
                 </Border>
 
                 <!-- Track Info (20px Bold -20 tracking + 16px Artist) + Like (40x40) & More (40x40) -->
-                <Grid Margin="12,4,12,0">
+                <Grid Margin="12,2,12,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,10,0">
+                    <Grid Margin="0,0,8,0" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="MiniCover" Width="46" Height="46" CornerRadius="5" Visibility="Collapsed">
+                            <Image Source="{Binding Source, ElementName=BigCoverImage}" Stretch="UniformToFill" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="2">
                         <TextBlock x:Name="BigTitleText" Text="未在播放"
                                    FontSize="20" FontWeight="Bold" CharacterSpacing="-20"
                                    Foreground="White" TextTrimming="CharacterEllipsis" />
-                        <HyperlinkButton x:Name="BigArtistBtn" Click="BigArtistBtn_Click" Padding="0" Foreground="#C4FFFFFF">
-                            <TextBlock x:Name="BigArtistText" Text="—" FontSize="16" CharacterSpacing="-20" TextTrimming="CharacterEllipsis" />
-                        </HyperlinkButton>
-                    </StackPanel>
+                        <controls:TrackLinks x:Name="BigArtistText" FontSize="16" Foreground="#D8FFFFFF" Placeholder="选择一首歌开始播放" />
+                        </StackPanel>
+                    </Grid>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4">
                         <Button x:Name="DetailLikeBtn" Click="DetailLikeBtn_Click"
@@ -178,27 +196,29 @@
                                     <MenuFlyoutItem Text="下载当前歌曲" Click="DownloadCurrentTrack_Click">
                                         <MenuFlyoutItem.Icon><SymbolIcon Symbol="Download" /></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
-                                    <MenuFlyoutItem Text="查看歌手主页" Click="BigArtistBtn_Click" />
+                                    <MenuFlyoutItem Text="艺人与专辑" Click="ShowCredits_Click" />
                                 </MenuFlyout>
                             </Button.Flyout>
                         </Button>
                     </StackPanel>
                 </Grid>
 
-                <!-- Timeline Slider (DotThumbSliderStyle) + Medium Timestamps -->
-                <Grid Margin="12,0,12,0">
+                <!-- Immersive timeline -->
+                <Grid Margin="12,0" MaxWidth="400">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <Slider x:Name="DetailSeekSlider" Grid.Row="0" Minimum="0" Maximum="100"
-                            Style="{StaticResource DotThumbSliderStyle}"
-                            Foreground="White"
-                            Background="#44FFFFFF" />
+                    <Grid Margin="-5,0" Height="30">
+                        <!-- Keep native range/keyboard accessibility. The rail handles pointer capture. -->
+                        <Slider x:Name="DetailSeekSlider" AutomationProperties.Name="播放进度"
+                                IsHitTestVisible="False" Opacity="0" MinHeight="0" Height="30" />
+                        <Grid x:Name="DetailRail" Background="Transparent" />
+                    </Grid>
                     <Grid Grid.Row="1" Margin="0,2,0,0">
-                        <TextBlock x:Name="DetailPosText" Text="0:00" FontSize="12" FontWeight="Medium" Foreground="#B8FFFFFF" HorizontalAlignment="Left" />
+                        <TextBlock x:Name="DetailPosText" Text="0:00" FontSize="14" FontWeight="Medium" Foreground="White" HorizontalAlignment="Left" />
                         <TextBlock x:Name="DetailQualityIndicator" Text="" FontSize="12" FontWeight="Medium" Foreground="#B8FFFFFF" HorizontalAlignment="Center" />
-                        <TextBlock x:Name="DetailDurText" Text="0:00" FontSize="12" FontWeight="Medium" Foreground="#B8FFFFFF" HorizontalAlignment="Right" />
+                        <TextBlock x:Name="DetailDurText" Text="0:00" FontSize="14" FontWeight="Medium" Foreground="White" HorizontalAlignment="Right" />
                     </Grid>
                 </Grid>
 
@@ -226,7 +246,7 @@
                         </Button.Flyout>
                     </Button>
 
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="20">
+                    <StackPanel x:Name="PlaybackButtons" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="20">
                         <Button Click="PrevBtn_Click" Style="{StaticResource ImmersiveCircleBtnStyle}" ToolTipService.ToolTip="上一首">
                             <FontIcon FontFamily="{StaticResource FluentIcons}"
                                       Glyph="{StaticResource FluentFontIconPrevious}"
@@ -277,7 +297,7 @@
                     <ToggleButton x:Name="LyricsPaneToggle" Click="LyricsPaneToggle_Click" IsChecked="True"
                                   HorizontalAlignment="Left"
                                   Style="{StaticResource ImmersiveUtilityToggleStyle}"
-                                  ToolTipService.ToolTip="歌词视图">
+                                  ToolTipService.ToolTip="隐藏歌词" AutomationProperties.Name="显示或隐藏歌词">
                         <FontIcon x:Name="LyricsPaneIcon"
                                   FontFamily="{StaticResource FluentIcons}"
                                   Glyph="{StaticResource FluentFontIconLyricsFilled}"
@@ -297,7 +317,7 @@
                     <ToggleButton x:Name="QueuePaneToggle" Click="QueuePaneToggle_Click" IsChecked="False"
                                   HorizontalAlignment="Right"
                                   Style="{StaticResource ImmersiveUtilityToggleStyle}"
-                                  ToolTipService.ToolTip="播放队列">
+                                  ToolTipService.ToolTip="播放队列" AutomationProperties.Name="显示或隐藏播放队列">
                         <FontIcon x:Name="QueuePaneIcon"
                                   FontFamily="{StaticResource FluentIcons}"
                                   Glyph="{StaticResource FluentFontIconListRegular}"
@@ -307,14 +327,17 @@
             </StackPanel>
 
             <!-- Right Column: Seamless Win2D Lyrics OR Inline LyricEase PlaybackQueueListView -->
-            <Grid Grid.Column="1">
-                <!-- Pane 1: Seamless Win2D Lyrics + Bottom-Right Controls (Desktop Lyric / 文A / あa / FontSize) -->
-                <Grid x:Name="LyricsPaneGrid">
-                    <controls:Win2DLyricCanvas x:Name="LyricCanvas" />
+            <Grid x:Name="SidePane" Grid.Column="1">
+                <!-- Pane 1: Seamless Win2D Lyrics + Bottom-Right Controls -->
+                <Grid x:Name="LyricsPaneGrid" Background="Transparent">
+                    <controls:Win2DLyricCanvas x:Name="LyricCanvas" Margin="0,0,0,50" />
+                    <Button x:Name="FollowButton" Content="回到当前歌词" Click="FollowButton_Click"
+                            Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                            Margin="0,0,0,56" Background="#CC272832" CornerRadius="16" />
 
                     <StackPanel Orientation="Horizontal" Spacing="8"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                Margin="0,0,10,10" Canvas.ZIndex="12">
+                                Margin="0,0,10,4" Canvas.ZIndex="12">
                         <!-- 1. Desktop Lyric (Desktop Monitor Icon) -->
                         <ToggleButton x:Name="FloatLyricToggle" Click="FloatLyricToggle_Click"
                                       Style="{StaticResource ImmersivePillToggleStyle}"
@@ -326,7 +349,7 @@
                         </ToggleButton>
 
                         <!-- 2. Translation (Exact LyricEase FluentFontIconTranslation "文A" glyph) -->
-                        <ToggleButton x:Name="TransToggle" Click="TransToggle_Click" IsChecked="True"
+                        <ToggleButton x:Name="TransToggle" Visibility="Collapsed" AutomationProperties.Name="翻译歌词" Click="TransToggle_Click" IsChecked="True"
                                       Style="{StaticResource ImmersivePillToggleStyle}"
                                       ToolTipService.ToolTip="显示 / 隐藏翻译歌词">
                             <FontIcon FontFamily="{StaticResource FluentIcons}"
@@ -334,13 +357,11 @@
                                       FontSize="22" />
                         </ToggleButton>
 
-                        <!-- 3. Romaji (Japanese Hiragana あ + Latin a) -->
-                        <ToggleButton x:Name="RomaToggle" Click="RomaToggle_Click"
+                        <!-- 3. Romaji -->
+                        <ToggleButton x:Name="RomaToggle" Visibility="Collapsed" AutomationProperties.Name="罗马字" Click="RomaToggle_Click"
                                       Style="{StaticResource ImmersivePillToggleStyle}"
                                       ToolTipService.ToolTip="显示 / 隐藏罗马音">
-                            <TextBlock VerticalAlignment="Center" HorizontalAlignment="Center" LineHeight="16">
-                                <Run Text="あ" FontSize="13.5" FontWeight="SemiBold" /><Run Text="a" FontSize="13.5" FontWeight="SemiBold" />
-                            </TextBlock>
+                            <FontIcon Glyph="&#xE87C;" FontSize="17" />
                         </ToggleButton>
 
                         <!-- 4. Exact LyricEase TextFontSize Button + ComboBox Flyout (Auto / 60% / 80% / 100% / 120% / 150%) -->
@@ -361,6 +382,7 @@
                                             <ComboBoxItem Content="100%" Tag="100" />
                                             <ComboBoxItem Content="120%" Tag="120" />
                                             <ComboBoxItem Content="150%" Tag="150" />
+                                        <ComboBoxItem Content="180%" Tag="180" />
                                         </ComboBox>
                                     </StackPanel>
                                 </Flyout>
@@ -381,7 +403,7 @@
                             <TextBlock x:Name="DetailQueueHeader" Text="播放队列" FontSize="24" FontWeight="Bold" CharacterSpacing="-20" Foreground="White" />
                             <TextBlock x:Name="DetailQueueCountText" Text="共 0 首歌曲" FontSize="14" Foreground="#AAFFFFFF" />
                         </StackPanel>
-                        <Button Content="清空列表" Click="ClearQueueBtn_Click"
+                        <Button x:Name="ClearDetailQueueButton" Content="清空列表" Click="ClearQueueBtn_Click"
                                 HorizontalAlignment="Right" VerticalAlignment="Center"
                                 CornerRadius="4" Padding="12,6" />
                     </Grid>
@@ -392,7 +414,7 @@
                             BorderThickness="1"
                             CornerRadius="8">
                         <ListView x:Name="DetailQueueList"
-                                  SelectionMode="None"
+                                  SelectionMode="Single"
                                   IsItemClickEnabled="True"
                                   ItemClick="DetailQueueList_ItemClick"
                                   ScrollViewer.VerticalScrollBarVisibility="Hidden"
@@ -412,9 +434,9 @@
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                             <TextBlock Text="{x:Bind Name}" FontSize="16" CharacterSpacing="-20" Foreground="White" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{x:Bind Subtitle}" FontSize="12" CharacterSpacing="-20" Foreground="#A8FFFFFF" TextTrimming="CharacterEllipsis" />
+                                            <controls:TrackLinks Track="{x:Bind}" FontSize="12" Foreground="#CAFFFFFF" />
                                         </StackPanel>
-                                        <Button Grid.Column="2" Tag="{x:Bind Id}" Click="RemoveQueueItemBtn_Click"
+                                        <Button Grid.Column="2" Tag="{x:Bind}" Click="RemoveQueueItemBtn_Click"
                                                 Width="36" Height="36" CornerRadius="18" Padding="0"
                                                 Background="Transparent" BorderThickness="0"
                                                 HorizontalAlignment="Center" VerticalAlignment="Center"

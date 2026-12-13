@@ -1,6 +1,7 @@
 ﻿using HyPlayer.NeteaseApi.ApiContracts.Playlist;
 using HyPlayer.NeteaseApi.Bases;
 using HyPlayer.NeteaseApi.Bases.EApiContractBases;
+using HyPlayer.NeteaseApi.Models.ResponseModels;
 using System.Text.Json.Serialization;
 
 namespace HyPlayer.NeteaseApi.ApiContracts
@@ -47,6 +48,8 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Playlist
 
         public class PlaylistWithTracksInfoDto : PlaylistDetailResponse.PlayListData
         {
+            [JsonPropertyName("ToplistType")] public string? ToplistType { get; set; }
+            [JsonPropertyName("sharedUsers")] public UserInfoDto[]? SharedUsers { get; set; }
             [JsonPropertyName("trackIds")] public TrackIdItem[]? TrackIds { get; set; }
 
             public class TrackIdItem

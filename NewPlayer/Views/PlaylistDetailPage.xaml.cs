@@ -1,6 +1,11 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Composition;
+using System.Numerics;
+using NewPlayer.Controls;
 using Microsoft.UI.Xaml.Navigation;
 using NewPlayer.Models;
 using NewPlayer.Services;
@@ -14,9 +19,205 @@ public sealed partial class PlaylistDetailPage : Page
     private List<TrackItem> _allTracks = [];
     private List<TrackItem> _displayedTracks = [];
 
+    private PlaylistSummary? _playlist;
+    private ScrollViewer? _scroll;
+    private bool _sticky;
+    private readonly DispatcherTimer _filterTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+
     public PlaylistDetailPage()
     {
         InitializeComponent();
+        _filterTimer.Tick += (_, _) => ApplySortAndFilter();
+        Loaded += (_, _) =>
+        {
+            _scroll = FindScrollViewer(TracksListView);
+            if (_scroll is not null) _scroll.ViewChanged += Scroll_ViewChanged;
+            LayoutHeader(ActualWidth);
+            if (!LoadingRing.IsActive) RestorePosition();
+        };
+        Unloaded += (_, _) =>
+        {
+            _filterTimer.Stop();
+            if (_scroll is not null) _scroll.ViewChanged -= Scroll_ViewChanged;
+        };
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject element)
+    {
+        if (element is ScrollViewer viewer) return viewer;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+            if (FindScrollViewer(VisualTreeHelper.GetChild(element, i)) is { } found) return found;
+        return null;
+    }
+
+    private void Page_SizeChanged(object sender, SizeChangedEventArgs args) => LayoutHeader(args.NewSize.Width);
+
+    private void LayoutHeader(double width)
+    {
+        if (width < 1) return;
+        bool compact = width < 640;
+        bool chart = _playlist?.IsChart == true;
+        bool official = !chart && OfficialTitle.Source is not null;
+        bool centered = chart || compact && !official;
+        bool stacked = chart || compact;
+        bool backdrop = chart || compact && official;
+        double side = compact ? Math.Clamp(width - 64, 90, 300) : official ? 200 : 260;
+        HeaderCard.Padding = new Thickness(compact && !backdrop ? 0 : 20);
+        HeaderCard.ColumnSpacing = stacked ? 0 : 20;
+        HeaderCard.RowDefinitions[0].Height = backdrop ? new GridLength(chart ? 160 : 60) : GridLength.Auto;
+        HeroBackdrop.Visibility = backdrop ? Visibility.Visible : Visibility.Collapsed;
+        ChartTitle.Visibility = chart ? Visibility.Visible : Visibility.Collapsed;
+        HeaderKind.Text = chart ? "排行榜" : "官方动态歌单";
+        HeaderKind.Visibility = chart || official ? Visibility.Visible : Visibility.Collapsed;
+        Artwork.Visibility = backdrop ? Visibility.Collapsed : Visibility.Visible;
+        ArtworkColumn.Width = new GridLength(stacked ? 0 : side);
+        Grid.SetColumn(Artwork, stacked ? 1 : 0);
+        Artwork.Width = Artwork.Height = side;
+        Artwork.CornerRadius = new CornerRadius(compact ? 8 : 4);
+        Artwork.Margin = compact ? new Thickness(0, 20, 0, 20) : new Thickness(0);
+        Artwork.Translation = new Vector3(0, 0, compact ? 26 : 0);
+        Grid.SetRow(InfoPanel, stacked ? 1 : 0);
+        Grid.SetRow(SortFilterToggleBtn, stacked ? 1 : 0);
+        Grid.SetRow(SortAndFilterPanel, stacked ? 2 : 1);
+        InfoPanel.RowSpacing = chart ? 0 : compact && !official ? 5 : 10;
+        InfoPanel.HorizontalAlignment = stacked ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+        var alignment = centered ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        TitleText.HorizontalAlignment = CreatorButton.HorizontalAlignment = MetaText.HorizontalAlignment =
+            SharedPanel.HorizontalAlignment = AlbumArtists.HorizontalAlignment = Actions.HorizontalAlignment = alignment;
+        TitleText.TextAlignment = DescriptionText.TextAlignment = centered ? TextAlignment.Center : TextAlignment.Left;
+        DescriptionText.Margin = compact ? new Thickness(20, 10, 20, 10) : new Thickness(0);
+        Actions.Margin = centered ? new Thickness(0, compact && !chart ? 10 : 0, width < 400 ? 40 : 0, 0) : new Thickness(0, 0, 42, 0);
+        SortAndFilterPanel.Margin = compact && !backdrop ? new Thickness(6, 10, 6, 0) : new Thickness(0, 20, 0, -6);
+        StickyHeader.Padding = compact ? new Thickness(16, 0, 12, 0) : new Thickness(48, 0, 32, 0);
+    }
+
+    private void OfficialTitle_Opened(object sender, RoutedEventArgs e) => TitleText.Visibility = Visibility.Collapsed;
+
+    private void ApplyPlaylistHeader(PlaylistSummary info)
+    {
+        if (info.IsChart)
+        {
+            TitleText.Visibility = CreatorButton.Visibility = MetaText.Visibility = Visibility.Collapsed;
+            DescriptionText.Text = "";
+        }
+        else if (Uri.TryCreate(info.TitleImageUrl, UriKind.Absolute, out var titleUri) && titleUri.Scheme is "http" or "https")
+        {
+            CreatorButton.Visibility = Visibility.Collapsed;
+            DescriptionText.Text = "";
+            OfficialTitle.Visibility = Visibility.Visible;
+            OfficialTitle.Source = new BitmapImage(titleUri);
+            if (!string.IsNullOrWhiteSpace(info.UpdateFrequency)) MetaText.Text = info.UpdateFrequency;
+        }
+        else if (info.SharedUsers.Length > 0)
+        {
+            SharedPanel.Visibility = Visibility.Visible;
+            SharedButton.Content = new TextBlock { Text = string.Join("、", info.SharedUsers.Select(u => u.Nickname)),
+                TextTrimming = TextTrimming.CharacterEllipsis };
+            var menu = new MenuFlyout();
+            foreach (var user in info.SharedUsers)
+            {
+                var item = new MenuFlyoutItem { Text = user.Nickname };
+                item.Click += (_, _) => App.MainWindowInstance?.NavigateToUser(user.UserId);
+                menu.Items.Add(item);
+            }
+            SharedButton.Click += (_, _) => menu.ShowAt(SharedButton);
+        }
+        if ((info.IsChart || OfficialTitle.Source is not null) && !string.IsNullOrWhiteSpace(info.CoverUrl))
+        {
+            // A tiny texture creates a soft wash without a live blur or an image measuring the card.
+            HeroBrush.ImageSource = new BitmapImage { DecodePixelWidth = 9, UriSource = new Uri(ImageUrlHelper.Resize(info.CoverUrl, 48)) };
+        }
+        LayoutHeader(ActualWidth);
+    }
+
+    private void Scroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs args)
+    {
+        if (_scroll is null) return;
+        bool show = _scroll.VerticalOffset > HeaderCard.ActualHeight + 16;
+        if (show == _sticky) return;
+        _sticky = show;
+        StickyHeader.IsHitTestVisible = show;
+        if (!Motion.Enabled)
+        {
+            StickyHeader.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        StickyHeader.Visibility = Visibility.Visible;
+        ElementCompositionPreview.SetIsTranslationEnabled(StickyHeader, true);
+        var visual = ElementCompositionPreview.GetElementVisual(StickyHeader);
+        var compositor = visual.Compositor;
+        var slide = compositor.CreateVector3KeyFrameAnimation();
+        var up = new Vector3(0, -96, 0);
+        slide.InsertKeyFrame(0, show ? up : Vector3.Zero);
+        slide.InsertKeyFrame(1, show ? Vector3.Zero : up, show
+            ? compositor.CreateCubicBezierEasingFunction(new(0.215f, 0.61f), new(0.355f, 1))
+            : compositor.CreateCubicBezierEasingFunction(new(0.55f, 0.055f), new(0.675f, 0.19f)));
+        slide.Duration = TimeSpan.FromMilliseconds(show ? 300 : 150);
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        batch.Completed += (_, _) =>
+        {
+            if (!_sticky && !show) StickyHeader.Visibility = Visibility.Collapsed;
+            batch.Dispose();
+        };
+        visual.StartAnimation("Translation", slide);
+        batch.End();
+    }
+
+    private void BackToTop_Click(object sender, RoutedEventArgs e) => _scroll?.ChangeView(null, 0, null, !Motion.Enabled);
+
+    private void CreatorButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_playlist is not null) App.MainWindowInstance?.NavigateToUser(_playlist.CreatorId);
+    }
+
+    private void UpdateSubscriptionButton(bool subscribed)
+    {
+        SubscribeIcon.Glyph = (string)Application.Current.Resources[subscribed ? "FluentFontIconCheck" : "FluentFontIconAdd"];
+        SubscribeLabel.Text = subscribed ? "已收藏" : "收藏";
+    }
+
+    private async void SubscribeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_playlist is not { } playlist) return;
+        if (!AppServices.Netease.IsLoggedIn) { await App.MainWindowInstance!.OpenLoginDialogAsync(); return; }
+        SubscribeBtn.IsEnabled = false;
+        try
+        {
+            if (await AppServices.Netease.SetPlaylistSubscriptionAsync(playlist.Id, !playlist.Subscribed))
+            {
+                playlist.Subscribed = !playlist.Subscribed;
+                UpdateSubscriptionButton(playlist.Subscribed);
+            }
+            else App.MainWindowInstance?.ShowToast("未能更新收藏状态。", InfoBarSeverity.Warning);
+        }
+        finally { SubscribeBtn.IsEnabled = true; }
+    }
+
+    private async void HeartModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_playlist is null || _displayedTracks.Count == 0) return;
+        var songs = await AppServices.Netease.GetIntelligencePlaylistAsync(_playlist.Id, _displayedTracks[0].Id);
+        if (songs.Count > 0) await AppServices.Playback.PlayQueueAsync(songs);
+        else App.MainWindowInstance?.ShowToast("暂时无法开启心动模式。", InfoBarSeverity.Warning);
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        if (_args is { } args)
+        {
+            if (!LoadingRing.IsActive && _scroll is not null) args.ScrollOffset = _scroll.VerticalOffset;
+            args.SortIndex = SortComboBox.SelectedIndex;
+            args.FilterExpanded = SortFilterToggleBtn.IsChecked == true;
+            args.Filter = FilterBox.Text;
+        }
+        base.OnNavigatedFrom(e);
+    }
+
+    private void RestorePosition()
+    {
+        if (!IsLoaded || _scroll is null || _args is not { ScrollOffset: > 0 } args) return;
+        TracksListView.UpdateLayout();
+        _scroll.ChangeView(null, args.ScrollOffset, null, true);
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -25,10 +226,17 @@ public sealed partial class PlaylistDetailPage : Page
         if (e.Parameter is DetailNavigationArgs args)
         {
             _args = args;
+            SortComboBox.SelectedIndex = args.SortIndex;
+            FilterBox.Text = args.Filter;
+            if (args.FilterExpanded)
+            {
+                SortFilterToggleBtn.IsChecked = true;
+                SetFilterVisibility(false);
+            }
             TitleText.Text = string.IsNullOrWhiteSpace(args.Title) ? "歌单详情" : args.Title;
-            MetaText.Text = args.Subtitle;
+            DescriptionText.Text = args.Subtitle;
             if (!string.IsNullOrWhiteSpace(args.CoverUrl))
-                CoverImage.Source = new BitmapImage(new Uri(args.CoverUrl + "?param=500y500"));
+                CoverImage.Source = new BitmapImage(new Uri(ImageUrlHelper.Resize(args.CoverUrl, 600)));
             _ = LoadDetailAsync(args);
         }
     }
@@ -45,17 +253,19 @@ public sealed partial class PlaylistDetailPage : Page
                 if (info is not null)
                 {
                     TitleText.Text = info.Name;
-                    CreatorText.Text = info.ArtistName;
+                    AlbumArtists.Track = info.ArtistLinks;
+                    AlbumArtists.Visibility = Visibility.Visible;
+                    DescriptionText.Text = info.Description;
                     MetaText.Text = $"专辑 · {info.PublishYear} · {tracks.Count} 首歌曲";
-                    if (!string.IsNullOrWhiteSpace(info.CoverUrl))
-                        CoverImage.Source = new BitmapImage(new Uri(info.CoverUrl + "?param=500y500"));
+                    if (!string.IsNullOrWhiteSpace(info.CoverUrl) && info.CoverUrl != args.CoverUrl)
+                        CoverImage.Source = new BitmapImage(new Uri(ImageUrlHelper.Resize(info.CoverUrl, 600)));
                 }
             }
             else if (args.Kind == "daily")
             {
                 _allTracks = await AppServices.Netease.GetDailyRecommendSongsAsync();
                 TitleText.Text = "每日歌曲推荐";
-                CreatorText.Text = "网易云音乐 · 个性推荐";
+                DescriptionText.Text = "网易云音乐 · 个性推荐";
                 MetaText.Text = $"根据你的音乐口味生成 · 共 {_allTracks.Count} 首歌曲";
             }
             else
@@ -65,24 +275,44 @@ public sealed partial class PlaylistDetailPage : Page
                 if (info is not null)
                 {
                     TitleText.Text = info.Name;
+                    _playlist = info;
                     CreatorText.Text = info.CreatorName;
-                    var desc = string.IsNullOrWhiteSpace(info.Description) ? string.Empty : $" · {info.Description}";
-                    MetaText.Text = $"{tracks.Count} 首歌曲{desc}";
-                    if (!string.IsNullOrWhiteSpace(info.CoverUrl))
-                        CoverImage.Source = new BitmapImage(new Uri(info.CoverUrl + "?param=500y500"));
+                    CreatorButton.Visibility = info.CreatorName.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    CreatorButton.IsEnabled = info.CreatorId.Length > 0;
+                    bool own = info.CreatorId == AppServices.Netease.CurrentUser?.UserId;
+                    SubscribeBtn.Visibility = own ? Visibility.Collapsed : Visibility.Visible;
+                    UpdateSubscriptionButton(info.Subscribed);
+                    HeartModeBtn.Visibility = info.Id == AppServices.Netease.LikedSongsPlaylistId ? Visibility.Visible : Visibility.Collapsed;
+                    var updated = info.UpdateTime > 0 && info.UpdateTime < 253402300800000
+                        ? $"{DateTimeOffset.FromUnixTimeMilliseconds(info.UpdateTime).ToLocalTime():yyyy-MM-dd} 更新" : null;
+                    MetaText.Text = string.Join(" · ", new[] { $"{tracks.Count} 首歌曲",
+                        info.PlayCount > 0 ? $"{info.PlayCountText} 次播放" : null, info.UpdateFrequency ?? updated }
+                        .Where(text => !string.IsNullOrWhiteSpace(text)));
+                    DescriptionText.Text = info.Description;
+                    if (!string.IsNullOrWhiteSpace(info.CoverUrl) && info.CoverUrl != args.CoverUrl)
+                        CoverImage.Source = new BitmapImage(new Uri(ImageUrlHelper.Resize(info.CoverUrl, 600)));
+                    ApplyPlaylistHeader(info);
                 }
             }
 
+            DescriptionText.Visibility = string.IsNullOrWhiteSpace(DescriptionText.Text) ? Visibility.Collapsed : Visibility.Visible;
             ApplySortAndFilter();
+            RestorePosition();
+        }
+        catch (Exception ex)
+        {
+            App.MainWindowInstance?.ShowToast($"歌单加载失败，{ex.Message}", InfoBarSeverity.Warning);
         }
         finally
         {
             LoadingRing.IsActive = false;
+            LoadingRing.Visibility = Visibility.Collapsed;
         }
     }
 
     private void ApplySortAndFilter()
     {
+        _filterTimer.Stop();
         IEnumerable<TrackItem> query = _allTracks;
 
         var keyword = FilterBox?.Text?.Trim();
@@ -103,12 +333,20 @@ public sealed partial class PlaylistDetailPage : Page
             _ => query
         };
 
-        _displayedTracks = query.ToList();
+        _displayedTracks = ReferenceEquals(query, _allTracks) ? _allTracks : query.ToList();
+        PlayAllBtn.IsEnabled = _displayedTracks.Count > 0;
+        NoTracks.Visibility = _displayedTracks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoTracks.Text = _allTracks.Count == 0 ? "暂无可显示的歌曲" : "没有匹配的歌曲";
         TracksListView.ItemsSource = _displayedTracks;
     }
 
-    private void SortFilterToggleBtn_Click(object sender, RoutedEventArgs e)
+    private void SortFilterToggleBtn_Click(object sender, RoutedEventArgs e) => SetFilterVisibility(true);
+
+    private void SetFilterVisibility(bool animate)
     {
+        FilterChevron.CenterPoint = new Vector3(8, 8, 0);
+        FilterChevron.Rotation = SortFilterToggleBtn.IsChecked == true ? 180 : 0;
+        if (animate && SortFilterToggleBtn.IsChecked == true) Motion.FadeIn(SortAndFilterPanel, 200, -8);
         SortAndFilterPanel.Visibility = SortFilterToggleBtn.IsChecked == true
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -122,8 +360,9 @@ public sealed partial class PlaylistDetailPage : Page
 
     private void FilterBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
-        if (!IsLoaded) return;
-        ApplySortAndFilter();
+        if (!IsLoaded || args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+        _filterTimer.Stop();
+        _filterTimer.Start();
     }
 
     private void ResetSortFilterBtn_Click(object sender, RoutedEventArgs e)
@@ -164,25 +403,6 @@ public sealed partial class PlaylistDetailPage : Page
         {
             int idx = _displayedTracks.FindIndex(t => t.Id == track.Id);
             if (idx >= 0) _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, idx);
-        }
-    }
-
-    private void QueueNextBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: TrackItem track })
-        {
-            AppServices.Playback.EnqueueNext(track);
-            App.MainWindowInstance?.ShowToast($"已将《{track.Name}》添加到下一首播放。");
-        }
-    }
-
-    private async void DownloadTrackBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: TrackItem track })
-        {
-            App.MainWindowInstance?.ShowToast($"正在下载《{track.Name}》...");
-            var (ok, msg) = await AppServices.Download.DownloadTrackAsync(track);
-            App.MainWindowInstance?.ShowToast(msg, ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
         }
     }
 

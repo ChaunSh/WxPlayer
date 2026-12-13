@@ -4,6 +4,7 @@ public sealed class AppSettings
 {
     // Appearance & general (strictly follow system WinUI 3 Light/Dark by default)
     public string Theme { get; set; } = "Default"; // "Default" | "Dark" | "Light"
+    public string? AccentColor { get; set; } // #RRGGBB, null restores the original theme palette
     public string PreferredQuality { get; set; } = "exhigh";
     public double Volume { get; set; } = 0.75;
     public PlaybackMode PlaybackMode { get; set; } = PlaybackMode.RepeatAll;

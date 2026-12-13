@@ -640,6 +640,7 @@ public sealed class DownloadService
         Name = t.Name,
         Artists = t.Artists,
         PrimaryArtistId = t.PrimaryArtistId,
+        Credits = t.Credits,
         AlbumName = t.AlbumName,
         AlbumId = t.AlbumId,
         CoverUrl = t.CoverUrl,

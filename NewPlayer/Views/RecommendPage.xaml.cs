@@ -92,19 +92,4 @@ public sealed partial class RecommendPage : Page
             if (idx >= 0) _ = AppServices.Playback.PlayQueueAsync(_dailySongs, idx);
         }
     }
-
-    private void PlaylistCard_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: PlaylistSummary pl })
-        {
-            App.MainWindowInstance?.NavigateToDetail(new DetailNavigationArgs
-            {
-                Kind = "playlist",
-                Id = pl.Id,
-                Title = pl.Name,
-                CoverUrl = pl.CoverUrl,
-                Subtitle = pl.Description
-            });
-        }
-    }
 }

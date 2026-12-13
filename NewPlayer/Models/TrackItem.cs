@@ -68,14 +68,60 @@ public static class ImageUrlHelper
     }
 }
 
+public sealed record ArtistCredit(string Id, string Name)
+{
+    public static bool HasId(string? id) => long.TryParse(id, System.Globalization.NumberStyles.None,
+        System.Globalization.CultureInfo.InvariantCulture, out long value) && value > 0;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasName => !string.IsNullOrWhiteSpace(Name) && Name.Trim() is not ("未知歌手" or "未知艺人" or "未知艺术家");
+
+    // Cloud tags sometimes contain just a list of names. Never split a catalogue credit with an ID.
+    public static ArtistCredit[] FromCloudTags(string? tags)
+    {
+        if (string.IsNullOrWhiteSpace(tags)) return [];
+        return tags.Split([" / ", "、", "，", ";", "；"], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .SelectMany(name => name.Contains(", ", StringComparison.Ordinal)
+                ? [name] : name.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Select(name => new ArtistCredit("", name)).ToArray();
+    }
+}
+
 public sealed class TrackItem
 {
     public int DisplayIndex { get; set; }
     public string IndexText => DisplayIndex > 0 ? DisplayIndex.ToString() : string.Empty;
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
-    public string Artists { get; set; } = string.Empty;
-    public string PrimaryArtistId { get; set; } = string.Empty;
+    // Older queue/history snapshots stored only a formatted name and the first ID.
+    private string? _artists, _primaryArtistId;
+    private ArtistCredit[] _credits = [];
+    internal event Action? CreditsChanged;
+    public ArtistCredit[] Credits
+    {
+        get => _credits;
+        set
+        {
+            _credits = value ?? [];
+            if (_credits.Length != 0)
+            {
+                _artists = string.Join(" / ", _credits.Select(a => a.Name));
+                _primaryArtistId = _credits[0].Id;
+            }
+            CreditsChanged?.Invoke();
+        }
+    }
+    internal ArtistCredit[] GetCredits()
+    {
+        if (_credits.Length > 0 || string.IsNullOrWhiteSpace(Artists)) return _credits;
+        // Older history entries may have only the first artist's ID.
+        return IsCloudTrack && !ArtistCredit.HasId(PrimaryArtistId)
+            ? ArtistCredit.FromCloudTags(Artists)
+            : Artists.Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select((name, i) => new ArtistCredit(i == 0 ? PrimaryArtistId : "", name)).ToArray();
+    }
+
+    public string Artists { get => _artists ?? ""; set => _artists = value; }
+    public string PrimaryArtistId { get => _primaryArtistId ?? ""; set => _primaryArtistId = value; }
     public string AlbumName { get; set; } = string.Empty;
     public string AlbumId { get; set; } = string.Empty;
     public string CoverUrl { get; set; } = string.Empty;
@@ -106,6 +152,13 @@ public sealed class PlaylistSummary
     public long TrackCount { get; set; }
     public long PlayCount { get; set; }
     public string CreatorName { get; set; } = string.Empty;
+    public string CreatorId { get; set; } = "";
+    public long UpdateTime { get; set; }
+    public string? UpdateFrequency { get; set; }
+    public string? TitleImageUrl { get; set; }
+    public bool IsChart { get; set; }
+    public UserProfileInfo[] SharedUsers { get; set; } = [];
+    public bool Subscribed { get; set; }
     public string Description { get; set; } = string.Empty;
     public bool IsOwned { get; set; }
     public bool IsLikedSongs { get; set; }
@@ -138,10 +191,12 @@ public sealed class AlbumSummary
     public string CoverThumb => ImageUrlHelper.Resize(CoverUrl, 240);
     public string ArtistName { get; set; } = string.Empty;
     public string ArtistId { get; set; } = string.Empty;
+    public ArtistCredit[] Credits { get; set; } = [];
     public long PublishTimeMs { get; set; }
     public int TrackCount { get; set; }
     public string Description { get; set; } = string.Empty;
 
+    public TrackItem ArtistLinks => new() { Artists = ArtistName, PrimaryArtistId = ArtistId, Credits = Credits };
     public string PublishYear => PublishTimeMs > 0
         ? DateTimeOffset.FromUnixTimeMilliseconds(PublishTimeMs).ToLocalTime().ToString("yyyy-MM-dd")
         : string.Empty;
@@ -194,6 +249,12 @@ public sealed class DetailNavigationArgs
     public string Title { get; init; } = string.Empty;
     public string CoverUrl { get; init; } = string.Empty;
     public string Subtitle { get; init; } = string.Empty;
+
+    // Only keep the view state on the frame's back stack, never the list or visuals.
+    internal double ScrollOffset { get; set; }
+    internal int SortIndex { get; set; }
+    internal bool FilterExpanded { get; set; }
+    internal string Filter { get; set; } = "";
 }
 
 public sealed class TrackColumnGroup

@@ -22,7 +22,7 @@ public sealed partial class PersonalFmPage : Page
     {
         if (track is null || !AppServices.Playback.IsPersonalFmMode) return;
         FmTitle.Text = track.Name;
-        FmArtist.Text = track.Subtitle;
+        FmArtist.Track = track;
         if (!string.IsNullOrWhiteSpace(track.CoverUrl))
             FmCover.Source = new BitmapImage(new Uri(track.CoverUrl + "?param=400y400"));
     }

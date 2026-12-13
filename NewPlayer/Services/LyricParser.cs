@@ -32,7 +32,7 @@ public static partial class LyricParser
         if (!string.IsNullOrWhiteSpace(yrc))
         {
             primaryLines = ParseYrc(yrc);
-            if (primaryLines.Count > 0)
+            if (primaryLines.Exists(line => line.HasSyllables))
             {
                 result.HasWordByWord = true;
             }
@@ -63,21 +63,16 @@ public static partial class LyricParser
             }
         }
 
-        // Attach translation (prefer ytlrc when using yrc, fallback to tlyric)
-        var transLines = ParseLrc(!string.IsNullOrWhiteSpace(ytlrc) ? ytlrc : tlyric);
-        if (transLines.Count > 0)
+        // A language is available only if a timed line can actually be displayed.
+        bool Attach(string? regular, string? karaoke, Action<LyricLine, string> assign)
         {
-            MergeSecondary(primaryLines, transLines, (line, text) => line.Translation = text);
-            result.HasTranslation = true;
+            var (preferred, fallback) = result.HasWordByWord ? (karaoke, regular) : (regular, karaoke);
+            return MergeSecondary(primaryLines, preferred, assign) ||
+                (fallback != preferred && MergeSecondary(primaryLines, fallback, assign));
         }
 
-        // Attach romaji
-        var romaLines = ParseLrc(!string.IsNullOrWhiteSpace(yromalrc) ? yromalrc : romalrc);
-        if (romaLines.Count > 0)
-        {
-            MergeSecondary(primaryLines, romaLines, (line, text) => line.Romaji = text);
-            result.HasRomaji = true;
-        }
+        result.HasTranslation = Attach(tlyric, ytlrc, (line, text) => line.Translation = text);
+        result.HasRomaji = Attach(romalrc, yromalrc, (line, text) => line.Romaji = text);
 
         result.Lines = primaryLines;
         return result;
@@ -91,7 +86,7 @@ public static partial class LyricParser
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed)) continue;
 
-            // Skip JSON metadata header lines (e.g. {"t":0,"c":[...]})
+            // Keep contributor lines in the primary lyrics.
             if (trimmed.StartsWith('{'))
             {
                 if (TryParseJsonMetaLine(trimmed, out var metaLine))
@@ -134,7 +129,7 @@ public static partial class LyricParser
         return list;
     }
 
-    private static List<LyricLine> ParseLrc(string? lrcText)
+    private static List<LyricLine> ParseLrc(string? lrcText, bool includeCredits = true)
     {
         var list = new List<LyricLine>();
         if (string.IsNullOrWhiteSpace(lrcText)) return list;
@@ -146,7 +141,7 @@ public static partial class LyricParser
 
             if (trimmed.StartsWith('{'))
             {
-                if (TryParseJsonMetaLine(trimmed, out var metaLine))
+                if (includeCredits && TryParseJsonMetaLine(trimmed, out var metaLine))
                     list.Add(metaLine);
                 continue;
             }
@@ -216,25 +211,23 @@ public static partial class LyricParser
         }
     }
 
-    private static void MergeSecondary(List<LyricLine> primary, List<LyricLine> secondary, Action<LyricLine, string> setter)
+    private static bool MergeSecondary(List<LyricLine> primary, string? source, Action<LyricLine, string> setter)
     {
-        foreach (var sec in secondary)
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        // Both lists are time-ordered. Find the two surrounding timestamps in one pass.
+        int next = 0;
+        bool matched = false;
+        foreach (var line in ParseLrc(source, includeCredits: false))
         {
-            LyricLine? best = null;
-            long bestDiff = 650; // tolerance window in ms
-            foreach (var p in primary)
-            {
-                long diff = Math.Abs(p.StartMs - sec.StartMs);
-                if (diff < bestDiff)
-                {
-                    bestDiff = diff;
-                    best = p;
-                }
-            }
-            if (best is not null && !string.IsNullOrWhiteSpace(sec.Text))
-            {
-                setter(best, sec.Text);
-            }
+            long time = line.StartMs;
+            while (next < primary.Count && primary[next].StartMs < time) next++;
+            int nearest = next;
+            if (next == primary.Count || (next > 0 && time - primary[next - 1].StartMs <= primary[next].StartMs - time))
+                nearest--;
+            if (Math.Abs(primary[nearest].StartMs - time) >= 650) continue;
+            setter(primary[nearest], line.Text);
+            matched = true;
         }
+        return matched;
     }
 }

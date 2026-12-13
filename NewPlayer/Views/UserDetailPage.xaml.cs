@@ -9,6 +9,8 @@ namespace NewPlayer.Views;
 
 public sealed partial class UserDetailPage : Page
 {
+    public bool IsSelf { get; private set; }
+
     public UserDetailPage()
     {
         InitializeComponent();
@@ -17,34 +19,33 @@ public sealed partial class UserDetailPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        _ = LoadProfileAsync();
+        var id = e.Parameter as string ?? AppServices.Netease.CurrentUser?.UserId;
+        IsSelf = id == AppServices.Netease.CurrentUser?.UserId;
+        LogoutButton.Visibility = IsSelf ? Visibility.Visible : Visibility.Collapsed;
+        if (!string.IsNullOrWhiteSpace(id)) _ = LoadProfileAsync(id);
     }
 
-    private async Task LoadProfileAsync()
+    private async Task LoadProfileAsync(string id)
     {
-        var cur = AppServices.Netease.CurrentUser;
-        if (cur is null || !AppServices.Netease.IsLoggedIn)
-        {
-            LoadingRing.IsActive = false;
-            return;
-        }
-
-        NicknameText.Text = cur.Nickname;
-        if (!string.IsNullOrWhiteSpace(cur.AvatarUrl))
-            UserAvatar.ProfilePicture = new BitmapImage(new Uri(cur.AvatarUrl + "?param=180y180"));
-
         LoadingRing.IsActive = true;
         try
         {
-            var detailTask = AppServices.Netease.GetUserDetailAsync(cur.UserId);
-            var plTask = AppServices.Netease.GetUserPlaylistsAsync();
+            var detailTask = AppServices.Netease.GetUserDetailAsync(id);
+            var plTask = AppServices.Netease.GetPlaylistsForUserAsync(id);
             await Task.WhenAll(detailTask, plTask);
-
-            var detail = detailTask.Result ?? cur;
+            var detail = detailTask.Result;
+            if (detail is null)
+            {
+                NicknameText.Text = "无法加载此用户";
+                return;
+            }
+            NicknameText.Text = detail.Nickname;
+            if (!string.IsNullOrWhiteSpace(detail.AvatarUrl))
+                UserAvatar.ProfilePicture = new BitmapImage(new Uri(ImageUrlHelper.Resize(detail.AvatarUrl, 180)));
             var sig = string.IsNullOrWhiteSpace(detail.Signature) ? string.Empty : $" · {detail.Signature}";
             StatsText.Text = detail.ListenSongs > 0
                 ? $"累计听歌 {detail.ListenSongs} 首{sig}"
-                : (string.IsNullOrWhiteSpace(detail.Signature) ? "网易云音乐账号已连接" : detail.Signature);
+                : (string.IsNullOrWhiteSpace(detail.Signature) ? "" : detail.Signature);
 
             var playlists = plTask.Result;
             OwnedPlaylistsRepeater.ItemsSource = playlists.Where(p => p.IsOwned).ToList();
@@ -53,21 +54,6 @@ public sealed partial class UserDetailPage : Page
         finally
         {
             LoadingRing.IsActive = false;
-        }
-    }
-
-    private void PlaylistCard_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: PlaylistSummary pl })
-        {
-            App.MainWindowInstance?.NavigateToDetail(new DetailNavigationArgs
-            {
-                Kind = "playlist",
-                Id = pl.Id,
-                Title = pl.Name,
-                CoverUrl = pl.CoverUrl,
-                Subtitle = pl.Description
-            });
         }
     }
 

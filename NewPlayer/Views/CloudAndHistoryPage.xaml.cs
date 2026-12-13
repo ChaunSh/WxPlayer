@@ -11,22 +11,43 @@ namespace NewPlayer.Views;
 public sealed partial class CloudAndHistoryPage : Page
 {
     private string _mode = "cloud";
+    private int _loadVersion;
+    private bool _cloudDirty;
     private List<TrackItem> _tracks = [];
 
     public CloudAndHistoryPage()
     {
         InitializeComponent();
+        Loaded += (_, _) =>
+        {
+            if (_mode != "cloud") return;
+            UploadList.ItemsSource = AppServices.Uploads.Tasks;
+            AppServices.Uploads.Changed += UpdateUploads;
+            AppServices.Uploads.CloudChanged += OnCloudChanged;
+            AppServices.Netease.AuthStateChanged += OnCloudChanged;
+            UpdateUploads();
+        };
+        Unloaded += (_, _) =>
+        {
+            AppServices.Uploads.Changed -= UpdateUploads;
+            AppServices.Uploads.CloudChanged -= OnCloudChanged;
+            AppServices.Netease.AuthStateChanged -= OnCloudChanged;
+            UploadList.ItemsSource = null;
+        };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
         _mode = e.Parameter as string ?? "cloud";
+        CloudTabsHost.Visibility = _mode == "cloud" ? Visibility.Visible : Visibility.Collapsed;
         _ = LoadAsync();
     }
 
     private async Task LoadAsync()
     {
+        int version = ++_loadVersion;
+        _cloudDirty = false;
         LoadingRing.IsActive = true;
         try
         {
@@ -42,7 +63,7 @@ public sealed partial class CloudAndHistoryPage : Page
             }
             else
             {
-                PageTitleText.Text = "我的音乐云盘";
+                PageTitleText.Text = "音乐云盘";
                 ClearHistoryBtn.Visibility = Visibility.Collapsed;
                 UploadCloudBtn.Visibility = Visibility.Visible;
                 if (!AppServices.Netease.IsLoggedIn)
@@ -52,8 +73,10 @@ public sealed partial class CloudAndHistoryPage : Page
                 }
                 else
                 {
-                    _tracks = await AppServices.Netease.GetCloudDiskSongsAsync(200, 0);
-                    EmptyHintText.Text = "音乐云盘暂无歌曲，点击右上角「上传云盘」添加本地音频。";
+                    var songs = await AppServices.Netease.GetCloudDiskSongsAsync(200, 0);
+                    if (version != _loadVersion) return;
+                    _tracks = songs;
+                    EmptyHintText.Text = "音乐云盘暂无歌曲，点击右上角「上传」添加本地音频。";
                 }
             }
 
@@ -62,7 +85,7 @@ public sealed partial class CloudAndHistoryPage : Page
         }
         finally
         {
-            LoadingRing.IsActive = false;
+            if (version == _loadVersion) LoadingRing.IsActive = false;
         }
     }
 
@@ -86,40 +109,46 @@ public sealed partial class CloudAndHistoryPage : Page
         var files = await picker.PickMultipleFilesAsync();
         if (files is null || files.Count == 0) return;
 
-        LoadingRing.IsActive = true;
-        UploadCloudBtn.IsEnabled = false;
-        int okCount = 0;
-        int failCount = 0;
-        string? lastFailMsg = null;
-        try
-        {
-            foreach (var file in files)
-            {
-                var (ok, msg) = await AppServices.Netease.UploadToCloudDiskAsync(
-                    file.Path,
-                    status => DispatcherQueue.TryEnqueue(() => App.MainWindowInstance?.ShowToast(status)));
-                if (ok) okCount++;
-                else
-                {
-                    failCount++;
-                    lastFailMsg = msg;
-                }
-            }
-
-            var summary = failCount == 0
-                ? $"云盘上传完成：成功上传 {okCount} 首歌曲。"
-                : $"云盘上传完成：成功 {okCount} 首，失败 {failCount} 首（{lastFailMsg}）。";
-            App.MainWindowInstance?.ShowToast(summary, failCount == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
-
-            if (okCount > 0)
-                await LoadAsync();
-        }
-        finally
-        {
-            UploadCloudBtn.IsEnabled = true;
-            LoadingRing.IsActive = false;
-        }
+        AppServices.Uploads.Enqueue(files.Select(f => f.Path));
+        CloudTabs.SelectedItem = UploadsTab;
     }
+
+    private void CloudTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (SongsPanel is null || UploadsPanel is null) return;
+        bool uploads = sender.SelectedItem == UploadsTab;
+        SongsPanel.Visibility = PlayAllCircleBtn.Visibility = uploads ? Visibility.Collapsed : Visibility.Visible;
+        UploadsPanel.Visibility = ClearUploads.Visibility = uploads ? Visibility.Visible : Visibility.Collapsed;
+        if (!uploads && _cloudDirty) _ = LoadAsync();
+        Controls.Motion.FadeIn(uploads ? UploadsPanel : SongsPanel, 200, 8);
+    }
+
+    private void UpdateUploads()
+    {
+        var tasks = AppServices.Uploads.Tasks;
+        int active = tasks.Count(t => t.Active);
+        UploadsTab.Text = active > 0 ? $"上传管理 ({active})" : "上传管理";
+        UploadsEmpty.Visibility = tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ClearUploads.IsEnabled = tasks.Count > active;
+    }
+
+    private void OnCloudChanged()
+    {
+        _cloudDirty = true;
+        if (CloudTabs.SelectedItem == SongsTab) _ = LoadAsync();
+    }
+
+    private void CancelUpload_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: CloudUpload task }) AppServices.Uploads.Cancel(task);
+    }
+
+    private void RetryUpload_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: CloudUpload task }) AppServices.Uploads.Retry(task);
+    }
+
+    private void ClearUploads_Click(object sender, RoutedEventArgs e) => AppServices.Uploads.ClearFinished();
 
     private async void DownloadTrackBtn_Click(object sender, RoutedEventArgs e)
     {

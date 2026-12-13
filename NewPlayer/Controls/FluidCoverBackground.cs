@@ -1,183 +1,182 @@
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Effects;
-using Microsoft.Graphics.Canvas.UI;
 using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.UI;
+using Microsoft.UI.Composition;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.UI;
 
 namespace NewPlayer.Controls;
 
-/// <summary>
-/// Ultra-low-memory Win2D GPU-accelerated fluid blurred album cover background:
-/// downscales cover onto a 160x160 render target before Gaussian blur and pauses completely when overlay is hidden.
-/// </summary>
+/// <summary>Blur once per cover. Only the compositor moves the two tinted layers.</summary>
 public sealed class FluidCoverBackground : UserControl
 {
-    private readonly CanvasAnimatedControl _canvas;
-    private CanvasRenderTarget? _smallCover;
-    private string? _pendingCoverPath;
-    private readonly object _bitmapLock = new();
-    private float _phase;
+    private readonly Grid _host = new();
+    private readonly Image _base = new() { Stretch = Stretch.Fill };
+    private readonly Image _drift = new() { Stretch = Stretch.Fill, Opacity = 0.48 };
+    private string? _requestedPath;
+    private string? _displayedPath;
+    private string? _loadingPath;
+    private bool _visible;
     private bool _enabled = true;
-    private bool _overlayVisible;
+    private bool _playing;
+    private bool _running;
+    private int _generation;
+
+    public FluidCoverBackground()
+    {
+        IsHitTestVisible = false;
+        _host.Background = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0), EndPoint = new Point(1, 1),
+            GradientStops =
+            {
+                new GradientStop { Color = Color.FromArgb(255, 46, 65, 71), Offset = 0 },
+                new GradientStop { Color = Color.FromArgb(255, 25, 28, 40), Offset = 0.65 },
+                new GradientStop { Color = Color.FromArgb(255, 41, 35, 48), Offset = 1 }
+            }
+        };
+        _host.Children.Add(_base);
+        _host.Children.Add(_drift);
+        Content = _host;
+        Loaded += (_, _) => Refresh();
+        Unloaded += (_, _) => SetOverlayVisible(false);
+        SizeChanged += (_, e) =>
+        {
+            _host.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
+            var center = new Vector3((float)e.NewSize.Width / 2, (float)e.NewSize.Height / 2, 0);
+            var baseVisual = ElementCompositionPreview.GetElementVisual(_base);
+            var driftVisual = ElementCompositionPreview.GetElementVisual(_drift);
+            baseVisual.CenterPoint = driftVisual.CenterPoint = center;
+            // A square large enough for every angle, even on ultrawide monitors.
+            float scale = 1.10f * MathF.Sqrt(center.X * center.X + center.Y * center.Y)
+                          / Math.Max(1, Math.Min(center.X, center.Y));
+            baseVisual.Scale = driftVisual.Scale = new Vector3(scale, scale, 1);
+        };
+        ElementCompositionPreview.GetElementVisual(_drift).RotationAngleInDegrees = 113;
+    }
 
     public bool IsFluidEnabled
     {
         get => _enabled;
-        set
-        {
-            _enabled = value;
-            UpdatePausedState();
-        }
+        set { if (_enabled != value) { _enabled = value; Refresh(); } }
     }
 
-    public FluidCoverBackground()
+    public void SetPlaying(bool playing)
     {
-        _canvas = new CanvasAnimatedControl
-        {
-            TargetElapsedTime = TimeSpan.FromMilliseconds(40), // ~25fps fluid drift, minimal GPU/RAM cost
-            ClearColor = Color.FromArgb(255, 16, 16, 22),
-            Paused = true // Paused by default while ImmersiveOverlay is collapsed!
-        };
-        _canvas.CreateResources += Canvas_CreateResources;
-        _canvas.Update += Canvas_Update;
-        _canvas.Draw += Canvas_Draw;
-        Content = _canvas;
-
-        Unloaded += (_, _) =>
-        {
-            _canvas.Paused = true;
-            _canvas.RemoveFromVisualTree();
-            lock (_bitmapLock)
-            {
-                _smallCover?.Dispose();
-                _smallCover = null;
-            }
-        };
+        _playing = playing;
+        Refresh();
     }
 
     public void SetOverlayVisible(bool visible)
     {
-        _overlayVisible = visible;
-        UpdatePausedState();
-        if (visible && _canvas.ReadyToDraw && _smallCover is null && !string.IsNullOrWhiteSpace(_pendingCoverPath) && File.Exists(_pendingCoverPath))
+        _visible = visible;
+        Refresh();
+    }
+
+    public void SetCoverImagePath(string? path)
+    {
+        if (path == _requestedPath) return;
+        _requestedPath = path;
+        _generation++;
+        _loadingPath = null;
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        if (!_enabled || _requestedPath is null)
         {
-            _ = LoadCoverAsync(_canvas, _pendingCoverPath);
+            _base.Source = _drift.Source = null;
+            _displayedPath = null;
         }
-    }
-
-    private void UpdatePausedState()
-    {
-        _canvas.Paused = !_overlayVisible || !_enabled;
-    }
-
-    public void SetCoverImagePath(string? localFilePath)
-    {
-        _pendingCoverPath = localFilePath;
-        if (_overlayVisible && _canvas.ReadyToDraw && !string.IsNullOrWhiteSpace(localFilePath) && File.Exists(localFilePath))
+        if (!_visible || !_enabled || !IsLoaded)
         {
-            _ = LoadCoverAsync(_canvas, localFilePath);
+            _generation++;
+            _loadingPath = null;
         }
-    }
-
-    private void Canvas_CreateResources(CanvasAnimatedControl sender, CanvasCreateResourcesEventArgs args)
-    {
-        if (_overlayVisible && !string.IsNullOrWhiteSpace(_pendingCoverPath) && File.Exists(_pendingCoverPath))
+        else if (_requestedPath is { } path && _displayedPath != path && _loadingPath != path)
         {
-            args.TrackAsyncAction(LoadCoverAsync(sender, _pendingCoverPath).AsAsyncAction());
+            _loadingPath = path;
+            _ = PrepareAsync(path, ++_generation);
         }
+
+        bool run = _visible && _enabled && IsLoaded && _playing && _displayedPath is not null && Motion.Enabled;
+        if (_running == run) return;
+        _running = run;
+        Rotate(_base, run, 0, 360, 56);
+        Rotate(_drift, run, 113, -360, 39);
     }
 
-    private async Task LoadCoverAsync(ICanvasResourceCreator creator, string path)
+    private static void Rotate(Image image, bool run, float start, float turn, double seconds)
     {
+        var visual = ElementCompositionPreview.GetElementVisual(image);
+        const string property = "RotationAngleInDegrees";
+        var controller = visual.TryGetAnimationController(property);
+        if (!run) { controller?.Pause(); return; }
+        if (controller is not null) { controller.Resume(); return; }
+        // Only the slow background rotation is stepped. Lyrics use the display cadence.
+        using var steps = visual.Compositor.CreateStepEasingFunction((int)(seconds * 18));
+        using var animation = visual.Compositor.CreateScalarKeyFrameAnimation();
+        animation.InsertKeyFrame(0, start);
+        animation.InsertKeyFrame(1, start + turn, steps);
+        animation.Duration = TimeSpan.FromSeconds(seconds);
+        animation.IterationBehavior = AnimationIterationBehavior.Forever;
+        visual.StartAnimation(property, animation);
+    }
+
+    private async Task PrepareAsync(string path, int generation)
+    {
+        const int size = 256;
         try
         {
-            using var full = await CanvasBitmap.LoadAsync(creator, path);
-            // Downscale to a compact 160x160 GPU texture before blur (saves >150MB offscreen D2D memory!)
-            var small = new CanvasRenderTarget(creator, 160, 160, 96f);
+            var device = CanvasDevice.GetSharedDevice();
+            using var bitmap = await CanvasBitmap.LoadAsync(device, path);
+            if (generation != _generation) return;
+            var area = new Rect(0, 0, size, size);
+            using var small = new CanvasRenderTarget(device, size, size, 96);
             using (var ds = small.CreateDrawingSession())
             {
-                ds.DrawImage(full, new Rect(0, 0, 160, 160));
+                ds.Clear(Colors.Transparent);
+                ds.DrawImage(bitmap, area, bitmap.Bounds, 1, CanvasImageInterpolation.HighQualityCubic);
             }
-            lock (_bitmapLock)
-            {
-                _smallCover?.Dispose();
-                _smallCover = small;
-            }
-        }
-        catch { }
-    }
 
-    private void Canvas_Update(ICanvasAnimatedControl sender, CanvasAnimatedUpdateEventArgs args)
-    {
-        if (!_overlayVisible || !_enabled) return;
-        _phase += (float)args.Timing.ElapsedTime.TotalSeconds * 0.22f;
-    }
-
-    private void Canvas_Draw(ICanvasAnimatedControl sender, CanvasAnimatedDrawEventArgs args)
-    {
-        var ds = args.DrawingSession;
-        var w = (float)sender.Size.Width;
-        var h = (float)sender.Size.Height;
-        if (w <= 0 || h <= 0) return;
-
-        CanvasRenderTarget? bmp;
-        lock (_bitmapLock) { bmp = _smallCover; }
-
-        if (bmp is null || !_enabled)
-        {
-            ds.FillRectangle(0, 0, w, h, Color.FromArgb(255, 18, 17, 24));
-            return;
-        }
-
-        try
-        {
-            float bw = (float)bmp.SizeInPixels.Width;
-            float bh = (float)bmp.SizeInPixels.Height;
-            float baseScale = MathF.Max(w / bw, h / bh) * 1.42f;
-
-            float dx1 = MathF.Sin(_phase) * w * 0.12f;
-            float dy1 = MathF.Cos(_phase * 0.8f) * h * 0.12f;
-            using var t1 = new Transform2DEffect
-            {
-                Source = bmp,
-                TransformMatrix =
-                    Matrix3x2.CreateTranslation(-bw / 2f, -bh / 2f) *
-                    Matrix3x2.CreateRotation(_phase * 0.15f) *
-                    Matrix3x2.CreateScale(baseScale) *
-                    Matrix3x2.CreateTranslation(w / 2f + dx1, h / 2f + dy1)
-            };
-
-            float dx2 = MathF.Cos(_phase * 0.7f) * w * 0.16f;
-            float dy2 = MathF.Sin(_phase * 1.1f) * h * 0.14f;
-            using var t2 = new Transform2DEffect
-            {
-                Source = bmp,
-                TransformMatrix =
-                    Matrix3x2.CreateTranslation(-bw / 2f, -bh / 2f) *
-                    Matrix3x2.CreateRotation(-_phase * 0.12f + 1.2f) *
-                    Matrix3x2.CreateScale(baseScale * 1.15f) *
-                    Matrix3x2.CreateTranslation(w / 2f + dx2, h / 2f + dy2)
-            };
-
-            using var sat = new SaturationEffect { Source = t1, Saturation = 1.35f };
-            using var blend = new BlendEffect { Background = sat, Foreground = t2, Mode = BlendEffectMode.SoftLight };
+            using var saturation = new SaturationEffect { Source = small, Saturation = 1.65f };
             using var blur = new GaussianBlurEffect
             {
-                Source = blend,
-                BlurAmount = 32f,
-                Optimization = EffectOptimization.Speed,
-                BorderMode = EffectBorderMode.Hard
+                Source = saturation, BlurAmount = size * (13f / 144),
+                BorderMode = EffectBorderMode.Hard, Optimization = EffectOptimization.Quality
             };
-
-            ds.DrawImage(blur);
-            ds.FillRectangle(0, 0, w, h, Color.FromArgb(145, 10, 10, 16));
+            var texture = new CanvasImageSource(device, size, size, 96);
+            using (var ds = texture.CreateDrawingSession(Colors.Transparent))
+            {
+                // Avoid rounding intermediate passes before the final 8-bit surface.
+                if (device.IsBufferPrecisionSupported(CanvasBufferPrecision.Precision16Float))
+                    ds.EffectBufferPrecision = CanvasBufferPrecision.Precision16Float;
+                ds.DrawImage(blur, area, area);
+            }
+            _base.Source = _drift.Source = texture;
+            _displayedPath = path;
+            Motion.FadeIn(_base, 520);
+            Refresh();
         }
-        catch
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            ds.FillRectangle(0, 0, w, h, Color.FromArgb(255, 18, 17, 24));
+            if (generation == _generation)
+            {
+                _base.Source = _drift.Source = null;
+                _displayedPath = null;
+            }
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+        finally
+        {
+            if (generation == _generation) _loadingPath = null;
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿using HyPlayer.NeteaseApi.ApiContracts.Artist;
+using HyPlayer.NeteaseApi.ApiContracts.Artist;
 using HyPlayer.NeteaseApi.Bases;
 using HyPlayer.NeteaseApi.Bases.EApiContractBases;
 using HyPlayer.NeteaseApi.Models.ResponseModels;
@@ -45,6 +45,12 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Artist
     public class ArtistDetailResponse : CodedResponseBase
     {
         [JsonPropertyName("artist")] public ArtistDetailDto? Artist { get; set; }
+        [JsonPropertyName("data")] public DetailData? Data { get; set; }
+        public class DetailData
+        {
+            [JsonPropertyName("artist")] public ArtistDetailDto? Artist { get; set; }
+        }
+
         [JsonPropertyName("hotSongs")] public EmittedSongDto[]? HotSongs { get; set; }
 
         public class ArtistDetailDto
@@ -54,6 +60,7 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Artist
             [JsonPropertyName("alias")] public string[]? Alias { get; set; }
             [JsonPropertyName("followed")] public bool Followed { get; set; }
             [JsonPropertyName("picUrl")] public string? PicUrl { get; set; }
+            [JsonPropertyName("cover")] public string? Cover { get; set; }
             [JsonPropertyName("img1v1Url")] public string? Img1v1Url { get; set; }
             [JsonPropertyName("briefDesc")] public string? BriefDesc { get; set; }
             [JsonPropertyName("trans")] public string? Translation { get; set; }

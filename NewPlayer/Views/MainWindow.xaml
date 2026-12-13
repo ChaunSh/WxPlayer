@@ -1,30 +1,29 @@
 <Window x:Class="NewPlayer.Views.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:NewPlayer.Controls"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:models="using:NewPlayer.Models"
         xmlns:views="using:NewPlayer.Views"
         Title="NewPlayer">
-    <Grid x:Name="RootLayout">
+    <Grid x:Name="RootLayout" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.RowDefinitions>
             <RowDefinition Height="44" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Exact LyricEase RootContainerView TitleBar (CompactPaneLength height, FluentIcons Back Arrow) -->
-        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="6,0,140,0" Background="Transparent" Canvas.ZIndex="1">
-            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <Button x:Name="BackNavBtn" Click="BackNavBtn_Click" IsEnabled="False"
-                        Width="36" Height="32" CornerRadius="4"
-                        Background="Transparent" BorderThickness="0" Padding="0"
-                        ToolTipService.ToolTip="返回上一页">
-                    <FontIcon FontFamily="{StaticResource FluentIcons}"
-                              Glyph="{StaticResource FluentFontIconArrowBack}"
-                              FontSize="15" />
-                </Button>
+        <!-- Compact title bar -->
+        <Grid x:Name="TitleBarPanel" Grid.Row="0" Padding="6,0,140,0" ColumnDefinitions="Auto,*" ColumnSpacing="10" Background="Transparent" Canvas.ZIndex="1">
+            <Button x:Name="BackNavBtn" Width="36" Height="32" Padding="0" CornerRadius="5"
+                    Background="Transparent" BorderThickness="0" VerticalAlignment="Center" IsEnabled="False"
+                    Click="BackNavBtn_Click" AutomationProperties.Name="返回上一页" ToolTipService.ToolTip="返回上一页">
+                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE72B;" FontSize="16" />
+            </Button>
+            <Grid Grid.Column="1" x:Name="AppTitleBar" Background="Transparent" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
                 <Border Width="22" Height="22" CornerRadius="6" Background="{ThemeResource BrandAccentBrush}" VerticalAlignment="Center">
                     <FontIcon FontFamily="{StaticResource FluentIcons}"
                               Glyph="{StaticResource FluentFontIconMusicNote}"
-                              FontSize="13" Foreground="White"
+                              FontSize="13" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
                 <TextBlock Text="NewPlayer" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -37,13 +36,14 @@
                         IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False"
                         IsPaneToggleButtonVisible="True"
-                        PaneDisplayMode="Left"
+                        PaneDisplayMode="Auto"
+                        CompactModeThresholdWidth="460" ExpandedModeThresholdWidth="1000"
                         OpenPaneLength="240"
                         CompactPaneLength="48"
-                        SelectionChanged="NavView_SelectionChanged">
+                        ItemInvoked="NavView_ItemInvoked" SelectionChanged="NavView_SelectionChanged">
             <NavigationView.MenuItems>
                 <!-- 发现 -->
-                <NavigationViewItem Content="发现" FontWeight="Bold" IsEnabled="False" />
+                <NavigationViewItemHeader Content="发现" />
                 <NavigationViewItem x:Name="NavSearch" Content="搜索" Tag="search">
                     <NavigationViewItem.Icon>
                         <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconSearch}" />
@@ -65,10 +65,10 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
 
-                <NavigationViewItem Height="16" IsEnabled="False" />
+                <NavigationViewItemSeparator />
 
                 <!-- 我的音乐 -->
-                <NavigationViewItem Content="我的音乐" FontWeight="Bold" IsEnabled="False" />
+                <NavigationViewItemHeader Content="我的音乐" />
                 <NavigationViewItem x:Name="NavLibrary" Content="我的收藏" Tag="library">
                     <NavigationViewItem.Icon>
                         <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconLibrary}" />
@@ -93,27 +93,16 @@
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
 
-                <NavigationViewItem Height="16" IsEnabled="False" />
+                <NavigationViewItemSeparator />
 
-                <!-- 我的歌单 + 新建歌单 (Exact RootContainerView.xbf) -->
-                <NavigationViewItem FontWeight="Bold" SelectsOnInvoked="False">
+                <NavigationViewItem x:Name="PlaylistHeader" SelectsOnInvoked="False" FontWeight="Bold"
+                                    ToolTipService.ToolTip="新建歌单" AutomationProperties.Name="新建歌单">
                     <NavigationViewItem.Content>
-                        <Grid Margin="0,0,-8,0" ColumnSpacing="4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="我的歌单"
-                                       Foreground="{ThemeResource TextFillColorDisabledBrush}"
+                        <Grid x:Name="PlaylistHeaderContent" ColumnDefinitions="*,Auto" Margin="0,0,-8,0" ColumnSpacing="4">
+                            <TextBlock Text="我的歌单" Foreground="{ThemeResource TextFillColorDisabledBrush}"
                                        VerticalAlignment="Center" />
-                            <Button x:Name="CreatePlaylistBtn" Grid.Column="1" Click="CreatePlaylistBtn_Click"
-                                    Width="30" Height="30" Padding="0" CornerRadius="4"
-                                    Background="Transparent" BorderThickness="0"
-                                    ToolTipService.ToolTip="新建歌单">
-                                <FontIcon FontFamily="{StaticResource FluentIcons}"
-                                          Glyph="{StaticResource FluentFontIconAdd}"
-                                          FontSize="18" />
-                            </Button>
+                            <FontIcon Grid.Column="1" FontSize="18" Width="30" Height="30"
+                                      FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconAdd}" />
                         </Grid>
                     </NavigationViewItem.Content>
                 </NavigationViewItem>
@@ -141,18 +130,28 @@
                 <!-- Dynamic user playlists inserted below -->
             </NavigationView.MenuItems>
 
+            <NavigationView.PaneFooter>
+                <Button x:Name="ProfileButton" Click="ProfileButton_Click"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Height="40" Margin="4,2"
+                        Padding="0" CornerRadius="6" BorderThickness="0" Background="Transparent"
+                        AutomationProperties.Name="登录" ToolTipService.ToolTip="扫码登录">
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="40" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="AvatarCircle" Width="22" Height="22" Visibility="Collapsed">
+                            <Ellipse.Fill><ImageBrush x:Name="AvatarBrush" Stretch="UniformToFill" /></Ellipse.Fill>
+                        </Ellipse>
+                        <TextBlock x:Name="ProfileFallback" Text="登录" FontSize="12"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ProfileName" Grid.Column="1" Visibility="Collapsed" Margin="0,0,8,0"
+                                   FontSize="14" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Button>
+            </NavigationView.PaneFooter>
+
             <NavigationView.FooterMenuItems>
-                <NavigationViewItem x:Name="NavUserProfile" Tag="user">
-                    <NavigationViewItem.Icon>
-                        <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconPerson}" />
-                    </NavigationViewItem.Icon>
-                    <NavigationViewItem.Content>
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <PersonPicture x:Name="SidebarUserAvatar" Width="20" Height="20" Visibility="Collapsed" />
-                            <TextBlock x:Name="SidebarUserNameText" Text="点击登录" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                    </NavigationViewItem.Content>
-                </NavigationViewItem>
                 <NavigationViewItem x:Name="NavSettings" Content="设置" Tag="settings">
                     <NavigationViewItem.Icon>
                         <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconSettings}" />
@@ -168,17 +167,10 @@
                 <Grid x:Name="ContainerContentGrid">
                     <Frame x:Name="ContentFrame" Background="Transparent" Canvas.ZIndex="0" />
 
-                    <InfoBar x:Name="StatusInfoBar"
-                             VerticalAlignment="Bottom"
-                             HorizontalAlignment="Center"
-                             Margin="12,0,12,100"
-                             MaxWidth="540"
-                             Canvas.ZIndex="1"
-                             IsOpen="False"
-                             Severity="Informational" />
+
 
                     <!-- Exact LyricEase RootContainerViewPlaybackControlArea (Height 100: 20px Slider Zone + 80px Acrylic Bar) -->
-                    <Grid x:Name="PlaybackControlBar"
+                    <Grid x:Name="PlaybackControlBar" SizeChanged="PlaybackControlBar_SizeChanged"
                           Height="100"
                           VerticalAlignment="Bottom"
                           Canvas.ZIndex="2">
@@ -187,24 +179,66 @@
                             <RowDefinition Height="80" />
                         </Grid.RowDefinitions>
 
-                        <!-- Frosted Acrylic Plate behind bottom 90px -->
-                        <Border Grid.Row="0" Grid.RowSpan="2"
-                                Height="90"
-                                VerticalAlignment="Bottom"
-                                Background="{ThemeResource PlaybackBarAcrylicBrush}"
-                                BorderBrush="{ThemeResource DefaultListBorderBrush}"
-                                BorderThickness="0,1,0,0" />
-
-                        <!-- Top-Edge Progress Slider with Circular Dot Thumb (小圆点) -->
-                        <Slider x:Name="BarSeekSlider"
-                                Grid.Row="0"
-                                VerticalAlignment="Bottom"
-                                Margin="0,0,0,-10"
-                                Minimum="0"
-                                Maximum="100"
-                                Value="0"
-                                Style="{StaticResource DotThumbSliderStyle}"
-                                Canvas.ZIndex="20" />
+                        <Border Grid.RowSpan="2" Height="84" VerticalAlignment="Bottom"
+                                Background="{ThemeResource PlaybackBarAcrylicBrush}" />
+                        <!-- One hit target below the controls and inline navigation links. -->
+                        <Button x:Name="OpenPlayerButton" Grid.RowSpan="2" Click="OpenImmersiveBtn_Click"
+                                Height="84" HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
+                                AutomationProperties.Name="展开播放页">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Grid Background="Transparent">
+                                        <VisualStateManager.VisualStateGroups>
+                                            <VisualStateGroup x:Name="CommonStates">
+                                                <VisualState x:Name="Normal" />
+                                                <VisualState x:Name="PointerOver">
+                                                    <VisualState.Setters>
+                                                        <Setter Target="Highlight.Opacity" Value="0.2" />
+                                                    </VisualState.Setters>
+                                                </VisualState>
+                                                <VisualState x:Name="Pressed">
+                                                    <VisualState.Setters>
+                                                        <Setter Target="Highlight.Opacity" Value="0.4" />
+                                                    </VisualState.Setters>
+                                                </VisualState>
+                                            </VisualStateGroup>
+                                        </VisualStateManager.VisualStateGroups>
+                                        <Border x:Name="Highlight" Opacity="0" Background="{ThemeResource SystemControlBackgroundBaseMediumLowBrush}">
+                                            <Border.OpacityTransition>
+                                                <ScalarTransition Duration="0:0:0.15" />
+                                            </Border.OpacityTransition>
+                                        </Border>
+                                    </Grid>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                        <!-- The 4-DIP resting bar and the native Slider share the same centerline.
+                             The horizontal bleed puts the rounded rail ends outside the content edge. -->
+                        <Grid Padding="12,0" Margin="-2,0" Canvas.ZIndex="20">
+                            <ProgressBar x:Name="StaticProgressBar" Height="4" MinHeight="4" CornerRadius="0" VerticalAlignment="Bottom"
+                                         Margin="-12,0" Opacity="0" IsHitTestVisible="False"
+                                         Maximum="{Binding Maximum, ElementName=BarSeekSlider}"
+                                         Value="{Binding Value, ElementName=BarSeekSlider}"
+                                         Foreground="{ThemeResource PlaybackProgressBrush}"
+                                         Background="{ThemeResource SystemControlBackgroundBaseMediumLowBrush}"
+                                         AutomationProperties.AccessibilityView="Raw">
+                                <!-- The UWP track fills the control. WinUI 3 otherwise paints just 1 DIP. -->
+                                <ProgressBar.Resources>
+                                    <x:Double x:Key="ProgressBarTrackHeight">4</x:Double>
+                                </ProgressBar.Resources>
+                                <ProgressBar.OpacityTransition>
+                                    <ScalarTransition Duration="0:0:0.15" />
+                                </ProgressBar.OpacityTransition>
+                            </ProgressBar>
+                            <Slider x:Name="BarSeekSlider" AutomationProperties.Name="播放进度"
+                                    Margin="-20,-14,-20,-14" VerticalAlignment="Bottom" Opacity="0"
+                                    Foreground="{ThemeResource PlaybackProgressBrush}"
+                                    Background="{ThemeResource SystemControlBackgroundBaseMediumLowBrush}">
+                                <Slider.OpacityTransition>
+                                    <ScalarTransition Duration="0:0:0.15" />
+                                </Slider.OpacityTransition>
+                            </Slider>
+                        </Grid>
 
                         <!-- Main 80px Playback Control Content -->
                         <Grid Grid.Row="1" Padding="12,0,12,0" ColumnSpacing="4">
@@ -213,18 +247,13 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <!-- Left Clickable Track Info Area (Exact 60x60 Cover CornerRadius=4, 16px/12px -20 tracking) -->
-                            <Button Grid.Column="0" Click="OpenImmersiveBtn_Click"
-                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                    VerticalAlignment="Stretch" VerticalContentAlignment="Center"
-                                    Background="Transparent" BorderThickness="0" Padding="4,0" CornerRadius="6"
-                                    ToolTipService.ToolTip="展开全屏歌词播放页">
-                                <Grid ColumnSpacing="12">
+                            <Grid Grid.Column="0">
+                                <Grid ColumnSpacing="12" Margin="4,0">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="60" />
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <Border Grid.Column="0" Width="60" Height="60" CornerRadius="4"
+                                    <Border x:Name="BarCoverFrame" IsHitTestVisible="False" Grid.Column="0" Width="60" Height="60" CornerRadius="4"
                                             Background="{ThemeResource DefaultListBackgroundBrush}"
                                             BorderBrush="{ThemeResource DefaultListBorderBrush}" BorderThickness="1">
                                         <Image x:Name="BarCoverImage"
@@ -232,21 +261,21 @@
                                                Stretch="UniformToFill" />
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                        <TextBlock x:Name="BarTitleText" Text="未在播放"
+                                        <TextBlock x:Name="BarTitleText" IsHitTestVisible="False" Text="未在播放"
                                                    FontSize="16" FontWeight="Medium" CharacterSpacing="-20"
                                                    TextTrimming="CharacterEllipsis" />
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock x:Name="BarArtistText" Text="点击任意歌曲开始播放"
-                                                       FontSize="12" FontWeight="Medium" CharacterSpacing="-20"
-                                                       Foreground="{ThemeResource SubtleTextBrush}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                            <TextBlock x:Name="BarTimeSummaryText" Text=""
-                                                       FontSize="12" CharacterSpacing="-20"
-                                                       Foreground="{ThemeResource SubtleTextBrush}" />
-                                        </StackPanel>
+                                        <controls:PlaybackMetadataPanel>
+                                            <controls:TrackLinks x:Name="BarArtistText" Part="Artists" Placeholder="点击任意歌曲开始播放"
+                                                                 FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" />
+                                            <TextBlock Text="·" IsHitTestVisible="False" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" />
+                                            <controls:TrackLinks x:Name="BarAlbumText" Part="Album"
+                                                                 FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" />
+                                            <TextBlock x:Name="BarTimeSummaryText" IsHitTestVisible="False" FontSize="12"
+                                                       CharacterSpacing="-20" Foreground="{ThemeResource SubtleTextBrush}" />
+                                        </controls:PlaybackMetadataPanel>
                                     </StackPanel>
                                 </Grid>
-                            </Button>
+                            </Grid>
 
                             <!-- Right Circular ControlArea (Exact LyricEase 40x40 + 50x50 PlayPause + Vertical Volume) -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4">
@@ -260,15 +289,21 @@
                                                Foreground="{ThemeResource BrandAccentBrush}" />
                                 </Button>
 
-                                <!-- Desktop Lyric Toggle (Monitor Vector Icon) -->
                                 <ToggleButton x:Name="DesktopLyricToggle" Click="DesktopLyricToggle_Click"
                                               Width="40" Height="40" Padding="0" CornerRadius="20"
                                               Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
-                                              ToolTipService.ToolTip="开关热词桌面歌词 (Ctrl+Alt+D)">
-                                    <Viewbox Width="18" Height="18">
-                                        <Path Fill="{ThemeResource TextFillColorPrimaryBrush}"
-                                              Data="M 21,3 L 3,3 C 1.9,3 1,3.9 1,5 L 1,16 C 1,17.1 1.9,18 3,18 L 10,18 L 10,20 L 7,20 L 7,22 L 17,22 L 17,20 L 14,20 L 14,18 L 21,18 C 22.1,18 23,17.1 23,16 L 23,5 C 23,3.9 22.1,3 21,3 Z M 21,16 L 3,16 L 3,5 L 21,5 Z M 6,8.5 L 18,8.5 L 18,10.2 L 6,10.2 Z M 8,12 L 16,12 L 16,13.7 L 8,13.7 Z" />
-                                    </Viewbox>
+                                              AutomationProperties.Name="桌面歌词" ToolTipService.ToolTip="桌面歌词 (Ctrl+Alt+D)">
+                                    <ToggleButton.Resources>
+                                        <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="BrandAccentSoftBrush" />
+                                        <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="BrandAccentHoverBrush" />
+                                        <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="BrandAccentPressedBrush" />
+                                        <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="BrandAccentBrush" />
+                                        <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="BrandAccentBrush" />
+                                        <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="BrandAccentBrush" />
+                                    </ToggleButton.Resources>
+                                    <PathIcon Data="M2,2.5 H18 Q20,2.5 20,4.5 V14 Q20,16 18,16 H2 Q0,16 0,14 V4.5 Q0,2.5 2,2.5 Z
+                                                    M2.5,4 Q1.5,4 1.5,5 V13.5 Q1.5,14.5 2.5,14.5 H17.5 Q18.5,14.5 18.5,13.5 V5 Q18.5,4 17.5,4 Z
+                                                    M4,8 H16 V9.5 H4 Z M6,11 H14 V12.5 H6 Z M6,17.5 H14 V19 H6 Z" />
                                 </ToggleButton>
 
                                 <!-- Like Button (40x40, FontSize 20, Red when liked / Neutral when unliked) -->
@@ -334,7 +369,7 @@
                                 </Button>
 
                                 <!-- Volume (40x40, Exact LyricEase Vertical 150px Slider + 16px Readout) -->
-                                <Button Style="{StaticResource LyricEaseCircleActionButtonStyle}"
+                                <Button x:Name="BarVolumeBtn" Style="{StaticResource LyricEaseCircleActionButtonStyle}"
                                         ToolTipService.ToolTip="音量">
                                     <FontIcon x:Name="BarVolumeIcon"
                                               FontFamily="{StaticResource FluentIcons}"
@@ -365,14 +400,14 @@
                                               FontSize="20" />
                                     <Button.Flyout>
                                         <Flyout Placement="TopEdgeAlignedRight">
-                                            <Grid Width="360" Height="440">
+                                            <Grid x:Name="BarQueuePanel" Width="360" Height="440">
                                                 <Grid.RowDefinitions>
                                                     <RowDefinition Height="Auto" />
                                                     <RowDefinition Height="*" />
                                                 </Grid.RowDefinitions>
                                                 <Grid Grid.Row="0" Margin="4,0,4,10">
                                                     <TextBlock x:Name="QueueHeaderText" Text="播放队列 (0)" FontWeight="Bold" FontSize="18" CharacterSpacing="-20" VerticalAlignment="Center" />
-                                                    <Button Content="清空" HorizontalAlignment="Right" Click="ClearQueueBtn_Click" Padding="10,4" />
+                                                    <Button x:Name="ClearBarQueueButton" Content="清空" HorizontalAlignment="Right" Click="ClearQueueBtn_Click" Padding="10,4" />
                                                 </Grid>
                                                 <ListView x:Name="QueueListView" Grid.Row="1" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="QueueListView_ItemClick">
                                                     <ListView.ItemTemplate>
@@ -388,7 +423,7 @@
                                                                 </Border>
                                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                                                     <TextBlock Text="{x:Bind Name}" FontSize="14" CharacterSpacing="-20" TextTrimming="CharacterEllipsis" />
-                                                                    <TextBlock Text="{x:Bind Subtitle}" FontSize="12" CharacterSpacing="-20" Foreground="{ThemeResource SubtleTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                                    <controls:TrackLinks Track="{x:Bind}" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" />
                                                                 </StackPanel>
                                                                 <TextBlock Grid.Column="2" Text="{x:Bind DurationText}" FontSize="12" CharacterSpacing="-20" Foreground="{ThemeResource SubtleTextBrush}" VerticalAlignment="Center" />
                                                             </Grid>
@@ -407,8 +442,16 @@
         </NavigationView>
 
         <!-- Full-window Immersive PlaybackDetailView Overlay (Slide-Up / Slide-Down GPU Animation) -->
-        <Grid x:Name="ImmersiveOverlay" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed" Canvas.ZIndex="100">
-            <views:PlaybackDetailPage x:Name="ImmersivePlayerView" />
+        <Grid x:Name="ImmersiveOverlay" Background="#151922" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed" Canvas.ZIndex="100">
+
         </Grid>
+        <InfoBar x:Name="StatusInfoBar" Grid.RowSpan="2"
+                             VerticalAlignment="Bottom"
+                             HorizontalAlignment="Center"
+                             Margin="12,0,12,100"
+                             MaxWidth="540"
+                             Canvas.ZIndex="120"
+                             IsOpen="False"
+                             Severity="Informational" />
     </Grid>
 </Window>

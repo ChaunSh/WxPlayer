@@ -87,5 +87,4 @@
     <x:String x:Key="FluentFontIconUpdateInfo">&#xE951;</x:String>
     <x:String x:Key="FluentFontIconUpdateSync">&#xE952;</x:String>
     <x:String x:Key="FluentFontIconUpdateCheck">&#xE953;</x:String>
-    <x:String x:Key="FluentFontIconArrowBack">&#xE954;</x:String>
 </ResourceDictionary>

@@ -1,16 +1,22 @@
 <Page x:Class="NewPlayer.Views.CloudAndHistoryPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:services="using:NewPlayer.Services"
+      xmlns:controls="using:NewPlayer.Controls"
       xmlns:models="using:NewPlayer.Models"
       Background="Transparent">
     <Grid>
-        <!-- Exact LyricEase Sticky Frosted Header (Height 96, Padding 48,0,32,0, Upload + Play + Clear Buttons) -->
-        <Grid Height="96" Padding="48,0,32,0" ColumnSpacing="12"
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid Height="84" Padding="24,0,18,0" ColumnSpacing="12"
               VerticalAlignment="Top" HorizontalAlignment="Stretch"
               Background="{ThemeResource DefaultStickyHeaderBackgroundBrush}"
               Canvas.ZIndex="1">
             <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                <TextBlock x:Name="PageTitleText" Text="我的音乐云盘" Style="{StaticResource LyricEasePageTitleStyle}" />
+                <TextBlock x:Name="PageTitleText" Text="音乐云盘" Style="{StaticResource LyricEasePageTitleStyle}" />
                 <ProgressRing x:Name="LoadingRing" IsActive="False" Width="20" Height="20" VerticalAlignment="Center" />
             </StackPanel>
 
@@ -21,7 +27,7 @@
                         ToolTipService.ToolTip="上传本地音频文件到网易云音乐云盘">
                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <FontIcon Glyph="&#xE898;" FontSize="14" />
-                        <TextBlock Text="上传云盘" FontSize="13.5" />
+                        <TextBlock Text="上传" FontSize="13.5" />
                     </StackPanel>
                 </Button>
 
@@ -43,92 +49,84 @@
             </StackPanel>
         </Grid>
 
-        <!-- Empty State Overlay -->
-        <TextBlock x:Name="EmptyHintText"
-                   Text="暂无歌曲"
-                   Foreground="{ThemeResource SubtleTextBrush}"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center"
-                   Visibility="Collapsed" />
-
-        <!-- Virtualized ListView (NO outer ScrollViewer -> minimal RAM!) -->
-        <ListView x:Name="TracksListView"
-                  Padding="16,0,16,0"
-                  SelectionMode="None"
-                  IsItemClickEnabled="True"
-                  ShowsScrollingPlaceholders="False"
-                  ItemClick="TracksListView_ItemClick">
-            <ListView.Header>
-                <Border Height="104" />
-            </ListView.Header>
-
-            <ListView.ItemContainerStyle>
-                <Style TargetType="ListViewItem">
-                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                    <Setter Property="Padding" Value="0" />
-                    <Setter Property="MinHeight" Value="60" />
-                </Style>
-            </ListView.ItemContainerStyle>
-
-            <ListView.ItemTemplate>
-                <DataTemplate x:DataType="models:TrackItem">
-                    <Border Background="{ThemeResource DefaultListBackgroundBrush}"
-                            BorderBrush="{ThemeResource DefaultListBorderBrush}"
-                            BorderThickness="1,0,1,1"
-                            CornerRadius="4"
-                            Margin="0,1">
-                        <Grid Height="58" Padding="8,0" ColumnSpacing="8">
+        <Grid x:Name="CloudTabsHost" Grid.Row="1" Margin="16,0,18,10" Height="44">
+            <SelectorBar x:Name="CloudTabs" VerticalAlignment="Center" SelectionChanged="CloudTabs_SelectionChanged">
+                <SelectorBarItem x:Name="SongsTab" Text="云盘歌曲" IsSelected="True" />
+                <SelectorBarItem x:Name="UploadsTab" Text="上传管理" />
+            </SelectorBar>
+            <Button x:Name="ClearUploads" Content="清除已结束" Click="ClearUploads_Click"
+                    HorizontalAlignment="Right" Visibility="Collapsed" />
+        </Grid>
+        <Grid x:Name="UploadsPanel" Grid.Row="2" Visibility="Collapsed">
+            <TextBlock x:Name="UploadsEmpty" Text="暂无上传任务，点击「上传」选择音频文件"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20,0,20,96"
+                       TextWrapping="Wrap" Foreground="{ThemeResource SubtleTextBrush}" />
+            <ListView x:Name="UploadList" SelectionMode="None" Padding="16,0,16,108">
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="services:CloudUpload">
+                        <Grid Background="{ThemeResource DefaultListBackgroundBrush}" CornerRadius="8"
+                              Padding="14,10" Margin="0,0,0,4" ColumnSpacing="14">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="30" />
-                                <ColumnDefinition Width="48" />
-                                <ColumnDefinition Width="3*" />
-                                <ColumnDefinition Width="2*" />
-                                <ColumnDefinition Width="3*" />
-                                <ColumnDefinition Width="48" />
-                                <ColumnDefinition Width="34" />
-                                <ColumnDefinition Width="34" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-
-                            <TextBlock Grid.Column="0" Text="{x:Bind IndexText}" FontSize="12"
-                                       Foreground="{ThemeResource SubtleTextBrush}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-
-                            <Border Grid.Column="1" CornerRadius="4" Width="46" Height="46"
-                                    VerticalAlignment="Center"
-                                    Background="{ThemeResource DefaultListBackgroundBrush}">
-                                <Image Source="{x:Bind CoverThumb}" Stretch="UniformToFill" />
-                            </Border>
-
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <TextBlock Text="{x:Bind Name}" FontSize="14" CharacterSpacing="-20" TextTrimming="CharacterEllipsis" />
-                                <FontIcon FontFamily="{StaticResource FluentIcons}"
-                                          Glyph="{StaticResource FluentFontIconCloudFilled}"
-                                          FontSize="14"
-                                          Foreground="{ThemeResource BrandAccentBrush}"
-                                          Visibility="{x:Bind IsCloudTrack}"
-                                          VerticalAlignment="Center" />
+                            <FontIcon Glyph="&#xE898;" FontSize="18" Foreground="{ThemeResource BrandAccentBrush}" />
+                            <StackPanel Grid.Column="1" Spacing="5">
+                                <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                           ToolTipService.ToolTip="{x:Bind Path}" />
+                                <TextBlock Text="{x:Bind Status, Mode=OneWay}" TextWrapping="Wrap" FontSize="12"
+                                           Foreground="{ThemeResource SubtleTextBrush}" />
+                                <ProgressBar Value="{x:Bind Percent, Mode=OneWay}" Maximum="100" />
                             </StackPanel>
+                            <Button Grid.Column="2" Tag="{x:Bind}" Content="取消" Click="CancelUpload_Click"
+                                    Visibility="{x:Bind CancelVisibility, Mode=OneWay}" />
+                            <Button Grid.Column="2" Tag="{x:Bind}" Content="重试" Click="RetryUpload_Click"
+                                    Visibility="{x:Bind RetryVisibility, Mode=OneWay}" />
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </Grid>
 
-                            <TextBlock Grid.Column="3" Text="{x:Bind Artists}" FontSize="14" CharacterSpacing="-20"
-                                       Foreground="{ThemeResource SubtleTextBrush}"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+        <Grid x:Name="SongsPanel" Grid.Row="2">
+            <TextBlock x:Name="EmptyHintText" Text="暂无歌曲" TextWrapping="Wrap" Margin="20,0,20,100"
+                       Foreground="{ThemeResource SubtleTextBrush}" HorizontalAlignment="Center"
+                       VerticalAlignment="Center" Visibility="Collapsed" />
+            <ListView x:Name="TracksListView" Padding="16,0,16,0" SelectionMode="None" CornerRadius="8"
+                      Background="{ThemeResource DefaultListBackgroundBrush}"
+                      IsItemClickEnabled="True" ShowsScrollingPlaceholders="False" ItemClick="TracksListView_ItemClick">
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="MinHeight" Value="60" />
+                    </Style>
+                </ListView.ItemContainerStyle>
 
-                            <TextBlock Grid.Column="4" Text="{x:Bind AlbumName}" FontSize="14" CharacterSpacing="-20"
-                                       Foreground="{ThemeResource SubtleTextBrush}"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-
-                            <TextBlock Grid.Column="5" Text="{x:Bind DurationText}" FontSize="12" CharacterSpacing="-20"
-                                       Foreground="{ThemeResource SubtleTextBrush}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-
-                            <Button Grid.Column="6" Click="DownloadTrackBtn_Click" Tag="{x:Bind}"
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="models:TrackItem">
+                        <Grid Padding="0,0,6,0" ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <controls:TrackRow Track="{x:Bind}" />
+                            <Button Grid.Column="1" Click="DownloadTrackBtn_Click" Tag="{x:Bind}"
                                     Width="32" Height="32" CornerRadius="16" Padding="0"
                                     Background="Transparent" BorderThickness="0"
                                     ToolTipService.ToolTip="下载歌曲">
                                 <FontIcon Glyph="&#xE896;" FontSize="14" Foreground="{ThemeResource SubtleTextBrush}" />
                             </Button>
 
-                            <Button Grid.Column="7" Click="DeleteCloudTrackBtn_Click" Tag="{x:Bind}"
+                            <Button Grid.Column="2" Click="DeleteCloudTrackBtn_Click" Tag="{x:Bind}"
                                     Visibility="{x:Bind IsCloudTrack}"
                                     Width="32" Height="32" CornerRadius="16" Padding="0"
                                     Background="Transparent" BorderThickness="0"
@@ -138,13 +136,13 @@
                                           FontSize="14" Foreground="{ThemeResource SubtleTextBrush}" />
                             </Button>
                         </Grid>
-                    </Border>
-                </DataTemplate>
-            </ListView.ItemTemplate>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
 
-            <ListView.Footer>
-                <Border Height="104" />
-            </ListView.Footer>
-        </ListView>
+                <ListView.Footer>
+                    <Border Height="104" />
+                </ListView.Footer>
+            </ListView>
+        </Grid>
     </Grid>
 </Page>
