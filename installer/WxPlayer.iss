@@ -1,18 +1,18 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.2.0"
 #endif
 
 #ifndef PublishDir
-  #define PublishDir "..\publish\win-x64"
+  #define PublishDir "..\publish\WxPlayer-1.2.0-x64"
 #endif
 
-#define MyAppName "NewPlayer"
-#define MyAppPublisher "NewPlayer"
+#define MyAppName "WxPlayer"
+#define MyAppPublisher "WxPlayer"
 #define MyAppURL "https://github.com/ChaunSh/WxPlayer"
-#define MyAppExeName "NewPlayer.exe"
+#define MyAppExeName "WxPlayer.exe"
 
 [Setup]
-AppId={{7B6E8C14-9D31-4A7A-B102-8E4C5E7F91A2}
+AppId={{1BCF4985-C382-46F0-A679-55A57CFFE853}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
@@ -29,7 +29,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir=Output
-OutputBaseFilename=NewPlayer-Setup-{#MyAppVersion}-x64
+OutputBaseFilename=WxPlayer-Setup-{#MyAppVersion}-x64
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoDescription=WxPlayer Setup
 SetupIconFile=..\NewPlayer\Assets\app.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}

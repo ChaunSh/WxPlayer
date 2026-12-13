@@ -100,7 +100,7 @@ public sealed class TrayAndHotkeyService : IDisposable
             uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage = WM_TRAYICON,
             hIcon = _hIcon,
-            szTip = "NewPlayer · 轻量网易云音乐"
+            szTip = "WxPlayer · 轻量网易云音乐"
         };
         _trayAdded = Shell_NotifyIconW(NIM_ADD, ref nid);
     }
@@ -122,7 +122,7 @@ public sealed class TrayAndHotkeyService : IDisposable
             AppendMenuW(hMenu, 0, CMD_TOGGLE_LYRIC, lyricOn ? "隐藏桌面歌词 (Ctrl+Alt+D)" : "显示桌面歌词 (Ctrl+Alt+D)");
             AppendMenuW(hMenu, 0, CMD_LOCK_LYRIC, lyricLocked ? "解锁桌面歌词 (Ctrl+Alt+L)" : "锁定桌面歌词 (Ctrl+Alt+L)");
             AppendMenuW(hMenu, 0x0800, 0, string.Empty);
-            AppendMenuW(hMenu, 0, CMD_EXIT, "退出 NewPlayer");
+            AppendMenuW(hMenu, 0, CMD_EXIT, "退出 WxPlayer");
 
             GetCursorPos(out var pt);
             SetForegroundWindow(_hwnd);

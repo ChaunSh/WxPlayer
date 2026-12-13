@@ -443,7 +443,7 @@ public sealed class AudioPlaybackService : IDisposable
         ParsedLyrics lyrics;
         try
         {
-            lyrics = await Task.Run(() => _netease.GetLyricsAsync(track.Id, cachedOnly), token);
+            lyrics = await Task.Run(() => _netease.GetLyricsAsync(track.Id, cachedOnly, token), token);
         }
         catch (OperationCanceledException) { return; }
         catch (Exception) { lyrics = ParsedLyrics.Empty; }
@@ -475,11 +475,14 @@ public sealed class AudioPlaybackService : IDisposable
         UpdateSmtcMetadata(track, null);
 
         // Fetch stream URL, lyrics, and album cover concurrently
-        var urlTask = _netease.GetSongUrlAsync(track.Id);
+        var urlTask = _netease.GetSongUrlAsync(track.Id, ct: token);
         _ = LoadLyricsAsync(track, token, cachedOnly: false);
         _ = LoadCoverAsync(track, token);
 
-        var (url, actualLevel, isTrial, err) = await urlTask;
+        (string? url, string? actualLevel, bool isTrial, string? err) result;
+        try { result = await urlTask; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        var (url, actualLevel, isTrial, err) = result;
         if (token.IsCancellationRequested || track != CurrentTrack) return;
 
         if (string.IsNullOrWhiteSpace(url))

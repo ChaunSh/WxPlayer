@@ -211,7 +211,7 @@ public static class AudioTagWriter
     private static byte[] BuildVorbisCommentBlock(AudioTagMetadata meta)
     {
         using var ms = new MemoryStream();
-        WriteLittleEndianString(ms, "NewPlayer");
+        WriteLittleEndianString(ms, "WxPlayer");
 
         var comments = new List<string>();
         if (!string.IsNullOrWhiteSpace(meta.Title)) comments.Add($"TITLE={meta.Title}");

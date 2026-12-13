@@ -17,7 +17,7 @@ namespace NewPlayer.Services;
 public sealed class DownloadService
 {
     private static readonly string[] AudioExtensions = [".flac", ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus"];
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions JsonOptions = new() { IgnoreReadOnlyProperties = true, PropertyNameCaseInsensitive = true };
 
     private readonly NeteaseService _netease;
     private readonly SettingsService _settings;
@@ -65,7 +65,7 @@ public sealed class DownloadService
     {
         var configured = _settings.Settings.DownloadFolder;
         var dir = string.IsNullOrWhiteSpace(configured)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "NewPlayer")
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "WxPlayer")
             : configured.Trim();
         Directory.CreateDirectory(dir);
         return dir;
@@ -605,7 +605,7 @@ public sealed class DownloadService
         try
         {
             if (!File.Exists(_historyPath)) return;
-            var saved = JsonSerializer.Deserialize<List<DownloadTaskItem>>(File.ReadAllText(_historyPath), JsonOptions);
+            var saved = JsonFile.Read<List<DownloadTaskItem>>(_historyPath, JsonOptions);
             if (saved is null) return;
             foreach (var t in saved.Take(200))
             {
@@ -628,7 +628,7 @@ public sealed class DownloadService
             lock (_listLock)
                 snapshot = Tasks.Where(t => !t.IsActive).Take(200).ToList();
             Directory.CreateDirectory(_settings.DataDirectory);
-            File.WriteAllText(_historyPath, JsonSerializer.Serialize(snapshot, JsonOptions));
+            JsonFile.Write(_historyPath, snapshot, JsonOptions);
         }
         catch { }
     }

@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -10,6 +11,7 @@ public sealed class DiskCacheService
 {
     private readonly SettingsService _settings;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private int _pendingChecks;
 
     public string CacheRoot { get; }
     public string CoversDir => Path.Combine(CacheRoot, "Covers");
@@ -39,21 +41,33 @@ public sealed class DiskCacheService
             return filePath;
         }
 
+        var temporary = Path.Combine(CoversDir, Path.GetRandomFileName());
         try
         {
-            var bytes = await _http.GetByteArrayAsync(sizedUrl, ct).ConfigureAwait(false);
-            if (bytes.Length == 0) return null;
-            await File.WriteAllBytesAsync(filePath, bytes, ct).ConfigureAwait(false);
-            _ = Task.Run(EnforceSizeLimit);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(_http.Timeout);
+            using var response = await _http.GetAsync(sizedUrl, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                             FileShare.None, 16384, FileOptions.Asynchronous))
+            {
+                await response.Content.CopyToAsync(output, timeout.Token).ConfigureAwait(false);
+                if (output.Position == 0) throw new InvalidDataException("Empty cover");
+            }
+            ct.ThrowIfCancellationRequested();
+            if (File.Exists(filePath)) File.Delete(temporary);
+            else File.Move(temporary, filePath);
+            ScheduleSizeCheck();
             return filePath;
         }
         catch
         {
-            return null;
+            try { File.Delete(temporary); } catch { }
+            return !ct.IsCancellationRequested && File.Exists(filePath) ? filePath : null;
         }
     }
 
-    public string? TryReadCachedLyricJson(string songId)
+    public T? TryReadCachedLyrics<T>(string songId) where T : class
     {
         var path = Path.Combine(LyricsDir, $"{Sanitize(songId)}.json");
         if (!File.Exists(path)) return null;
@@ -62,7 +76,7 @@ public sealed class DiskCacheService
             // Expire lyric cache after 14 days
             if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > TimeSpan.FromDays(14))
                 return null;
-            return File.ReadAllText(path, Encoding.UTF8);
+            return JsonFile.Read<T>(path);
         }
         catch
         {
@@ -70,12 +84,13 @@ public sealed class DiskCacheService
         }
     }
 
-    public void SaveCachedLyricJson(string songId, string json)
+    public void SaveCachedLyrics<T>(string songId, T lyrics)
     {
         try
         {
             var path = Path.Combine(LyricsDir, $"{Sanitize(songId)}.json");
-            File.WriteAllText(path, json, Encoding.UTF8);
+            JsonFile.Write(path, lyrics);
+            ScheduleSizeCheck();
         }
         catch { }
     }
@@ -86,10 +101,12 @@ public sealed class DiskCacheService
         foreach (var dir in new[] { CoversDir, LyricsDir })
         {
             if (!Directory.Exists(dir)) continue;
-            foreach (var f in Directory.EnumerateFiles(dir))
+            // Read sizes directly from the directory entries without allocating a path per file.
+            var sizes = new FileSystemEnumerable<long>(dir, static (ref FileSystemEntry e) => e.Length)
             {
-                try { total += new FileInfo(f).Length; } catch { }
-            }
+                ShouldIncludePredicate = static (ref FileSystemEntry e) => !e.IsDirectory
+            };
+            foreach (long length in sizes) total += length;
         }
         return total;
     }
@@ -106,16 +123,34 @@ public sealed class DiskCacheService
         }
     }
 
+    private void ScheduleSizeCheck()
+    {
+        if (Interlocked.Increment(ref _pendingChecks) != 1) return;
+        _ = Task.Run(async () =>
+        {
+            // A cover and its lyrics often finish together. Never sort the same cache concurrently.
+            int pending;
+            do
+            {
+                await Task.Delay(500).ConfigureAwait(false);
+                pending = Volatile.Read(ref _pendingChecks);
+                EnforceSizeLimit();
+            } while (Interlocked.Add(ref _pendingChecks, -pending) != 0);
+        });
+    }
+
     private void EnforceSizeLimit()
     {
         try
         {
             long limitBytes = Math.Max(32, _settings.Settings.DiskCacheLimitMb) * 1024L * 1024L;
+            if (GetTotalCacheBytes() <= limitBytes) return;
             var files = new List<FileInfo>();
             foreach (var dir in new[] { CoversDir, LyricsDir })
             {
                 if (Directory.Exists(dir))
-                    files.AddRange(Directory.EnumerateFiles(dir).Select(p => new FileInfo(p)));
+                    files.AddRange(new DirectoryInfo(dir).EnumerateFiles()
+                        .Where(f => f.Extension is ".img" or ".json"));
             }
 
             long total = files.Sum(f => f.Length);

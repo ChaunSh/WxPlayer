@@ -4,7 +4,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:models="using:NewPlayer.Models"
         xmlns:views="using:NewPlayer.Views"
-        Title="NewPlayer">
+        Title="WxPlayer">
     <Grid x:Name="RootLayout" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.RowDefinitions>
             <RowDefinition Height="44" />
@@ -20,13 +20,8 @@
             </Button>
             <Grid Grid.Column="1" x:Name="AppTitleBar" Background="Transparent" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
-                <Border Width="22" Height="22" CornerRadius="6" Background="{ThemeResource BrandAccentBrush}" VerticalAlignment="Center">
-                    <FontIcon FontFamily="{StaticResource FluentIcons}"
-                              Glyph="{StaticResource FluentFontIconMusicNote}"
-                              FontSize="13" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Border>
-                <TextBlock Text="NewPlayer" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Image Width="26" Height="26" Source="ms-appx:///Assets/app.png" VerticalAlignment="Center" />
+                <TextBlock Text="WxPlayer" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
             </StackPanel>
         </Grid>
 

@@ -16,8 +16,8 @@ public class JsonObjectStringConverter : JsonConverter<JsonObjectStringWrapper>
 
         if (reader.TokenType == JsonTokenType.StartObject)
         {
-            var json = JsonDocument.ParseValue(ref reader).RootElement;
-            return new JsonObjectStringWrapper(json.ToString());
+            using var doc = JsonDocument.ParseValue(ref reader);
+            return new JsonObjectStringWrapper(doc.RootElement.GetRawText());
         }
 
         if (reader.TokenType == JsonTokenType.Null)
@@ -43,8 +43,8 @@ public class JsonObjectStringConverter : JsonConverter<JsonObjectStringWrapper>
 
         if (reader.TokenType == JsonTokenType.StartObject)
         {
-            var json = JsonDocument.ParseValue(ref reader).RootElement;
-            return new JsonObjectStringWrapper(json.ToString());
+            using var doc = JsonDocument.ParseValue(ref reader);
+            return new JsonObjectStringWrapper(doc.RootElement.GetRawText());
         }
 
         if (reader.TokenType == JsonTokenType.Null)

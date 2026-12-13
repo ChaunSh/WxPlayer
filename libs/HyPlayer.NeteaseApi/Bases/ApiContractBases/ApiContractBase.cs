@@ -155,12 +155,11 @@ public abstract class ApiContractBase<TRequest, TResponse, TError, TActualReques
         MergeSetCookies(response, option);
         var buffer = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
         if (buffer is null || buffer.Length == 0) return new ErrorResultBase(500, "返回体预读取错误");
-        var result = Encoding.UTF8.GetString(buffer);
-        var ret = JsonSerializer.Deserialize<TResponseModel>(result, option.JsonSerializerOptions);
+        var ret = JsonSerializer.Deserialize<TResponseModel>(buffer, option.JsonSerializerOptions);
 #if DEBUG
         if (ret is null)
             ret = new();
-        ret.OriginalResponse = result;
+        ret.OriginalResponse = Encoding.UTF8.GetString(buffer);
 #endif
         if (ret is null) return new ErrorResultBase(500, "返回 JSON 解析为空");
         if (ret is CodedResponseBase codedResponseBase && codedResponseBase.Code is not (200 or 800 or 801 or 803 or 802))

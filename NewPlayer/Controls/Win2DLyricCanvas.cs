@@ -22,6 +22,7 @@ public sealed class Win2DLyricCanvas : UserControl
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly DispatcherTimer _followTimer = new(), _lineTimer = new();
     private readonly LyricScroll _scroll = new();
+    private readonly LyricDisplay _display = new();
     private ParsedLyrics _lyrics = ParsedLyrics.Empty;
     private Func<TimeSpan>? _positionProvider;
     private LyricSurface? _surface;
@@ -38,11 +39,14 @@ public sealed class Win2DLyricCanvas : UserControl
     public bool ShowRomaji { get; set; }
     public string ScaleMode { get; set; } = "Auto";
     public int ScalePercent { get; set; } = 100;
+    public bool HdrEnabled { get; set; }
+    public int HdrNits { get; set; } = 600;
     public event Action<TimeSpan>? SeekRequested;
     public event Action<bool>? BrowsingChanged;
 
     public Win2DLyricCanvas()
     {
+        _display.Changed += InvalidateStyle;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
         Background = _host.Background = _canvas.Background = new SolidColorBrush(Colors.Transparent);
@@ -102,8 +106,9 @@ public sealed class Win2DLyricCanvas : UserControl
         Suspend();
     }
 
-    private void Suspend()
+    private void Suspend(bool keepDisplay = false)
     {
+        if (!keepDisplay) _display.Dispose();
         _lineTimer.Stop();
         EndBrowsing();
         _hover = -1;
@@ -118,6 +123,7 @@ public sealed class Win2DLyricCanvas : UserControl
 
     private void Resume()
     {
+        UpdateDisplay();
         Sample(_positionProvider?.Invoke() ?? TimeSpan.FromMilliseconds(PositionMs));
         _active = _lyrics.FindActiveLineIndex((long)PositionMs);
         InvalidateStyle();
@@ -125,6 +131,13 @@ public sealed class Win2DLyricCanvas : UserControl
     }
 
     public void BindPositionProvider(Func<TimeSpan> provider) => _positionProvider = provider;
+
+    internal void UpdateDisplay()
+    {
+        if (!HdrEnabled) _display.Dispose();
+        else if (Visible && XamlRoot?.ContentIslandEnvironment is { } env)
+            _display.Configure(env.AppWindowId, HdrEnabled, HdrNits);
+    }
 
     public void SetOverlayVisible(bool visible)
     {
@@ -137,7 +150,7 @@ public sealed class Win2DLyricCanvas : UserControl
     public void SetLyrics(ParsedLyrics lyrics)
     {
         if (ReferenceEquals(_lyrics, lyrics)) return;
-        Suspend();
+        Suspend(keepDisplay: Visible);
         _lyrics = lyrics;
         if (Visible) Resume();
     }
@@ -227,7 +240,7 @@ public sealed class Win2DLyricCanvas : UserControl
             {
                 float font = ScaleMode == "Custom" ? 27f * Math.Clamp(ScalePercent, 60, 180) / 100f
                     : (float)Math.Clamp(Math.Min(_canvas.ActualWidth * 0.056, _canvas.ActualHeight * 0.064), 20, 38);
-                _surface = new LyricSurface(_canvas, _lyrics, ShowTranslation, ShowRomaji, font);
+                _surface = new LyricSurface(_canvas, _lyrics, ShowTranslation, ShowRomaji, font, _display.Light.Highlight);
                 snap = true;
             }
             bool motion = Motion.Enabled;

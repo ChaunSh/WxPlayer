@@ -8,6 +8,9 @@
   <ItemGroup>
     <Compile Include="../../NewPlayer/Models/AccentRgb.cs" Link="AccentRgb.cs" />
     <Compile Include="../../NewPlayer/Controls/DitherTile.cs" Link="DitherTile.cs" />
+    <Compile Include="../../NewPlayer/Controls/LyricLuminance.cs" Link="LyricLuminance.cs" />
+    <Compile Include="../../NewPlayer/Models/AppSettings.cs" Link="AppSettings.cs" />
+    <Compile Include="../../NewPlayer/Services/JsonFile.cs" Link="JsonFile.cs" />
     <Compile Include="../../NewPlayer/Models/TrackItem.cs" Link="TrackItem.cs" />
     <Compile Include="../../NewPlayer/Services/ArtistLinks.cs" Link="ArtistLinks.cs" />
     <Compile Include="../../NewPlayer/Controls/LyricSweep.cs" Link="LyricSweep.cs" />

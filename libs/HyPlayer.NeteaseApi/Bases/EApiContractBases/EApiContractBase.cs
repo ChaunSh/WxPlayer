@@ -97,7 +97,8 @@ public abstract class
             return statusError;
         MergeSetCookies(response, option);
 
-        var buffer = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+        var buffer = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         if (buffer is null || buffer.Length == 0) return new ErrorResultBase(500, "返回体预读取错误");
         var forceDecrypt = false;
         Exception? cachedException = null;
@@ -124,8 +125,7 @@ public abstract class
 
             try
             {
-                var result = Encoding.UTF8.GetString(buffer);
-                var ret = GetResponseModel<TResponseModel>(result, option);
+                var ret = GetResponseModel<TResponseModel>(buffer, option);
 
                 // ReSharper disable once ConditionIsAlwaysTrueOrFalse
                 if (ret is null)
@@ -217,6 +217,24 @@ public abstract class
         }
 
         return ApplyAdditionalDataTokens(json, option);
+    }
+
+    private static TResponseModel? GetResponseModel<TResponseModel>(byte[] utf8, ApiHandlerOption option)
+        where TResponseModel : ResponseBase
+    {
+        try
+        {
+            var ret = JsonSerializer.Deserialize<TResponseModel>(utf8, option.JsonSerializerOptions);
+#if DEBUG
+            if (ret is not null) ret.OriginalResponse = Encoding.UTF8.GetString(utf8);
+#endif
+            return ret;
+        }
+        catch (JsonException)
+        {
+            // A payload that looked like plain JSON may still need the decryption retry.
+            return null;
+        }
     }
 
     public ResponseBase? GetResponseModel(string json, ApiHandlerOption option)

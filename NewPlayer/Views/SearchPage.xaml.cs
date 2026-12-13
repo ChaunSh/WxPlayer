@@ -37,6 +37,7 @@ public sealed partial class SearchPage : Page
     {
         _suggestions?.Cancel();
         _query?.Cancel();
+        SearchBox.ItemsSource = null;
         base.OnNavigatedFrom(e);
     }
 
@@ -67,6 +68,13 @@ public sealed partial class SearchPage : Page
         SearchBox.ItemsSource = null;
         LoadingRing.IsActive = false;
         LayoutHeader();
+        ClearResults();
+    }
+
+    private void ClearResults()
+    {
+        _songs = [];
+        SongsList.ItemsSource = AlbumsGrid.ItemsSource = PlaylistsGrid.ItemsSource = ArtistsGrid.ItemsSource = null;
     }
 
     private async Task LoadTrendingAsync()
@@ -165,8 +173,7 @@ public sealed partial class SearchPage : Page
         ShowRecent();
         LayoutHeader();
         LoadingRing.IsActive = true;
-        _songs = [];
-        SongsList.ItemsSource = AlbumsGrid.ItemsSource = PlaylistsGrid.ItemsSource = ArtistsGrid.ItemsSource = null;
+        ClearResults();
         Categories.SelectedItem = SongsTab;
         UpdateResults();
         try

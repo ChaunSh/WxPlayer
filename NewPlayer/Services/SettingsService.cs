@@ -35,7 +35,7 @@ public sealed class SettingsService
     {
         DataDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "NewPlayer");
+            "WxPlayer");
         Directory.CreateDirectory(DataDirectory);
 
         Settings = LoadJson<AppSettings>(SettingsPath) ?? new AppSettings();
@@ -103,7 +103,7 @@ public sealed class SettingsService
         try
         {
             if (!File.Exists(path)) return default;
-            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), JsonOptions);
+            return JsonFile.Read<T>(path, JsonOptions);
         }
         catch
         {
@@ -118,7 +118,7 @@ public sealed class SettingsService
             lock (_lock)
             {
                 Directory.CreateDirectory(DataDirectory);
-                File.WriteAllText(path, JsonSerializer.Serialize(value, JsonOptions));
+                JsonFile.Write(path, value, JsonOptions);
             }
         }
         catch

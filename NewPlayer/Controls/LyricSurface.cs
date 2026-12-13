@@ -1,5 +1,6 @@
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Text;
 using Microsoft.Graphics.Canvas.UI.Composition;
 using Microsoft.Graphics.DirectX;
@@ -31,7 +32,8 @@ internal sealed class LyricSurface : IDisposable
     // Detached rows have no running animations. Reuse them on a direction change,
     // but never retain the bitmap of every line of a long song.
     private readonly LinkedList<Row> _recent = [];
-    private const long SparePixelLimit = 2 * 1024 * 1024; // 8 MiB BGRA
+    private const long BrowsePixels = 2 * 1024 * 1024; // 8 MiB BGRA during manual scrolling
+    private const long FollowPixels = 512 * 1024; // 2 MiB behind the live overscan
     private long _sparePixels;
     private readonly CubicBezierEasingFunction _ease;
     private readonly LinearEasingFunction _linear;
@@ -39,13 +41,15 @@ internal sealed class LyricSurface : IDisposable
     private float _destination, _from;
     private double _started, _duration;
     private bool _browsing;
+    private float _hdrWhite;
 
-    public LyricSurface(Grid host, ParsedLyrics lyrics, bool translation, bool romaji, float font)
+    public LyricSurface(Grid host, ParsedLyrics lyrics, bool translation, bool romaji, float font, float hdrWhite)
     {
         _host = host;
         _lyrics = lyrics;
         _translation = translation;
         _romaji = romaji;
+        _hdrWhite = hdrWhite;
         _width = (float)host.ActualWidth;
         _height = (float)host.ActualHeight;
         _density = (float)host.XamlRoot.RasterizationScale * 1.04f;
@@ -171,7 +175,7 @@ internal sealed class LyricSurface : IDisposable
         return _rows[index];
     }
 
-    private void Evict(int index)
+    private void Evict(int index, bool browsing)
     {
         var row = _rows[index];
         _strip.Children.Remove(row.Root);
@@ -179,7 +183,10 @@ internal sealed class LyricSurface : IDisposable
         row.Detach();
         _recent.AddFirst(row);
         _sparePixels += row.Pixels;
-        while (_sparePixels > SparePixelLimit || _recent.Count > 32)
+        // Retire the larger gesture cache gradually after returning to playback.
+        int retirementBudget = browsing ? int.MaxValue : 2;
+        while (_sparePixels > BrowsePixels || _recent.Count > 32 ||
+               (!browsing && (_sparePixels > FollowPixels || _recent.Count > 8) && retirementBudget-- > 0))
         {
             var oldest = _recent.Last!.Value;
             _recent.RemoveLast();
@@ -237,8 +244,8 @@ internal sealed class LyricSurface : IDisposable
             while (_last < last && _rows[_last].Bottom < bottom) Get(_last + 1);
             float keepTop = Math.Min(top, -_from - 80) - 180;
             float keepBottom = Math.Max(bottom, _height - _from + 80) + 180;
-            while (_first < anchor && _rows[_first].Bottom < keepTop) Evict(_first++);
-            while (_last > anchor && _rows[_last].Top > keepBottom) Evict(_last--);
+            while (_first < anchor && _rows[_first].Bottom < keepTop) Evict(_first++, browsing);
+            while (_last > anchor && _rows[_last].Top > keepBottom) Evict(_last--, browsing);
         }
         if (move || instant || stateChanged || resync)
         {
@@ -250,9 +257,9 @@ internal sealed class LyricSurface : IDisposable
                 float edge = Math.Min(row.Bottom + y, _height - row.Top - y) / Math.Min(88, _height * 0.24f);
                 float alpha = opacity * Math.Clamp(edge, 0, 1);
                 row.Style(alpha, current ? 1.04f : hovered ? 0.99f : 0.93f, hovered, instant);
-                if (current && alpha > 0 && motion)
+                if (current && alpha > 0 && (motion || _hdrWhite > 0))
                 {
-                    if (resync || !row.Sweeping) row.Highlight(positionMs, playing);
+                    if (resync || !row.Sweeping) row.Highlight(positionMs, playing, motion);
                 }
                 else if (row.Sweeping) row.EndHighlight();
             }
@@ -298,6 +305,8 @@ internal sealed class LyricSurface : IDisposable
         private readonly LyricSurface _owner;
         private readonly CompositionDrawingSurface _surface;
         private readonly CompositionSurfaceBrush _brush;
+        private CompositionDrawingSurface? _hdrSurface;
+        private CompositionSurfaceBrush? _hdrBrush;
         private readonly SpriteVisual _text;
         private readonly SpriteVisual? _subtitle;
         private readonly List<LyricSweep>? _bands;
@@ -311,7 +320,7 @@ internal sealed class LyricSurface : IDisposable
         public float Top { get; private set; }
         public float Center => Top + Height * 0.5f;
         public float Bottom => Top + Height;
-        public bool Sweeping => _highlights.Count > 0;
+        public bool Sweeping => _highlights.Count > 0 || _hdrBrush != null;
 
         public Row(LyricSurface owner, int index, CompositionDrawingSurface surface, Vector2 size,
             float height, float mainHeight, List<LyricSweep>? bands)
@@ -328,7 +337,7 @@ internal sealed class LyricSurface : IDisposable
             _brush = c.CreateSurfaceBrush(surface);
             _brush.Stretch = CompositionStretch.Fill;
             _text = MakeSprite(size);
-            if (bands is { Count: > 0 } && height > mainHeight)
+            if ((bands is { Count: > 0 } || owner._hdrWhite > 0) && height > mainHeight)
             {
                 // The subtitle shares the bitmap, but never participates in the word sweep.
                 _text.Clip = c.CreateInsetClip(0, 0, 0, size.Y - mainHeight - 6);
@@ -391,9 +400,57 @@ internal sealed class LyricSurface : IDisposable
             if (_hover != null) _hover.IsVisible = hover;
         }
 
-        public void Highlight(double ms, bool playing)
+        // Only the current line gets an FP16 copy. Its clips are animated by Composition
+        // and share this surface, including after a pause, seek or media clock correction.
+        private void PrepareHdr()
         {
-            if (_bands is not { Count: > 0 }) return;
+            float white = _owner._hdrWhite;
+            if (white <= 0 || _hdrBrush != null) return;
+            try
+            {
+                var pixels = _surface.Size;
+                _hdrSurface = _owner._graphics.CreateDrawingSurface(pixels,
+                    DirectXPixelFormat.R16G16B16A16Float, DirectXAlphaMode.Premultiplied);
+                using (var ds = CanvasComposition.CreateDrawingSession(_hdrSurface,
+                           new Rect(0, 0, pixels.Width, pixels.Height), 96 * _owner._density))
+                {
+                    ds.Clear(Colors.Transparent);
+                    float width = Math.Max(1, (_owner._width - _owner._inset * 2) / 1.045f);
+                    using var layout = new CanvasTextLayout(_owner._device, _owner._lyrics.Lines[Index].Text,
+                        _owner._main, width, 4096);
+                    using var ink = CanvasSolidColorBrush.CreateHdr(ds, new Vector4(white, white, white, 1));
+                    ds.DrawTextLayout(layout, 4, 4, ink);
+                }
+                _hdrBrush = _owner._compositor.CreateSurfaceBrush(_hdrSurface);
+                _hdrBrush.Stretch = CompositionStretch.Fill;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // An HDR display does not guarantee that this device supports FP16 drawing.
+                _owner._hdrWhite = 0;
+                ReleaseHdr();
+            }
+        }
+
+        private void ReleaseHdr()
+        {
+            if (_hdrBrush is not null) _text.Brush = _brush;
+            _hdrBrush?.Dispose();
+            _hdrSurface?.Dispose();
+            _hdrBrush = null;
+            _hdrSurface = null;
+        }
+
+        public void Highlight(double ms, bool playing, bool motion)
+        {
+            if (!motion && _highlights.Count > 0) EndHighlight();
+            PrepareHdr();
+            if (!motion || _bands is not { Count: > 0 })
+            {
+                if (_hdrBrush != null) _text.Brush = _hdrBrush;
+                return;
+            }
+            if (_hdrBrush != null) _text.Brush = _brush;
             _text.Opacity = 0.5f;
             var size = _text.Size;
             var c = _owner._compositor;
@@ -403,6 +460,7 @@ internal sealed class LyricSurface : IDisposable
                 if (i >= _highlights.Count)
                 {
                     var layer = MakeSprite(size);
+                    if (_hdrBrush != null) layer.Brush = _hdrBrush;
                     var clip = c.CreateInsetClip(0, band.Top + 4, size.X, Math.Max(0, size.Y - band.Top - band.Height - 4));
                     layer.Clip = clip;
                     _highlights.Add((layer, clip));
@@ -435,6 +493,7 @@ internal sealed class LyricSurface : IDisposable
                 mask.Dispose();
             }
             _highlights.Clear();
+            ReleaseHdr();
             _text.Opacity = 1;
         }
 

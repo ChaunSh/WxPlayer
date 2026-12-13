@@ -239,9 +239,10 @@ public sealed class NeteaseService
         return false;
     }
 
-    public async Task<List<TrackItem>> GetDailyRecommendSongsAsync()
+    public async Task<List<TrackItem>> GetDailyRecommendSongsAsync(CancellationToken ct = default)
     {
-        var res = await _api.RequestAsync(NeteaseApis.RecommendSongsApi, new RecommendSongsRequest());
+        var res = await _api.RequestAsync(NeteaseApis.RecommendSongsApi, new RecommendSongsRequest(), ct);
+        ct.ThrowIfCancellationRequested();
         if (res.IsSuccess && res.Value?.Data?.DailySongs is { Length: > 0 } songs)
         {
             return AssignIndices(songs.Select(s =>
@@ -527,9 +528,10 @@ public sealed class NeteaseService
         return [];
     }
 
-    public async Task<(PlaylistSummary? Info, List<TrackItem> Tracks)> GetPlaylistDetailAsync(string playlistId)
+    public async Task<(PlaylistSummary? Info, List<TrackItem> Tracks)> GetPlaylistDetailAsync(string playlistId, CancellationToken ct = default)
     {
-        var res = await _api.RequestAsync(NeteaseApis.PlaylistTracksGetApi, new PlaylistTracksGetRequest { Id = playlistId });
+        var res = await _api.RequestAsync(NeteaseApis.PlaylistTracksGetApi, new PlaylistTracksGetRequest { Id = playlistId }, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if (!res.IsSuccess || res.Value?.Playlist is null)
             return (null, []);
 
@@ -543,29 +545,33 @@ public sealed class NeteaseService
         var ids = pl.TrackIds?.Select(t => t.Id).Where(id => !string.IsNullOrWhiteSpace(id)).ToList() ?? [];
         if (ids.Count == 0) return (summary, []);
 
-        var tracks = AssignIndices(await GetSongsByIdsAsync(ids));
+        var tracks = AssignIndices(await GetSongsByIdsAsync(ids, ct).ConfigureAwait(false));
         return (summary, tracks);
     }
 
-    public async Task<List<TrackItem>> GetSongsByIdsAsync(IReadOnlyList<string> ids)
+    public async Task<List<TrackItem>> GetSongsByIdsAsync(IReadOnlyList<string> ids, CancellationToken ct = default)
     {
         var all = new List<TrackItem>(ids.Count);
+        var pool = ids.Count >= 32 ? new TrackMetadataPool() : null;
         const int batchSize = 350;
         for (int i = 0; i < ids.Count; i += batchSize)
         {
+            ct.ThrowIfCancellationRequested();
             var chunk = ids.Skip(i).Take(batchSize).ToList();
-            var res = await _api.RequestAsync(NeteaseApis.SongDetailApi, new SongDetailRequest { IdList = chunk });
+            var res = await _api.RequestAsync(NeteaseApis.SongDetailApi, new SongDetailRequest { IdList = chunk }, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             if (res.IsSuccess && res.Value?.Songs is { Length: > 0 } songs)
             {
-                all.AddRange(songs.Select(MapSong));
+                foreach (var song in songs) all.Add(MapSong(song, pool));
             }
         }
         return all;
     }
 
-    public async Task<(AlbumSummary? Info, List<TrackItem> Tracks)> GetAlbumDetailAsync(string albumId)
+    public async Task<(AlbumSummary? Info, List<TrackItem> Tracks)> GetAlbumDetailAsync(string albumId, CancellationToken ct = default)
     {
-        var res = await _api.RequestAsync(NeteaseApis.AlbumApi, new AlbumRequest { Id = albumId });
+        var res = await _api.RequestAsync(NeteaseApis.AlbumApi, new AlbumRequest { Id = albumId }, ct);
+        ct.ThrowIfCancellationRequested();
         if (!res.IsSuccess || res.Value?.Album is null)
             return (null, []);
 
@@ -973,27 +979,27 @@ public sealed class NeteaseService
     /// Lazily resolves a fresh playable stream URL right before playback (SongUrlApi v1).
     /// Falls back to standard quality if the preferred quality returns an empty URL.
     /// </summary>
-    public async Task<(string? Url, string? ActualLevel, bool IsTrial, string? Error)> GetSongUrlAsync(string songId, string? qualityOverride = null)
+    public async Task<(string? Url, string? ActualLevel, bool IsTrial, string? Error)> GetSongUrlAsync(string songId, string? qualityOverride = null, CancellationToken ct = default)
     {
         var level = string.IsNullOrWhiteSpace(qualityOverride) ? _settings.Settings.PreferredQuality : qualityOverride;
-        var (url, actualLevel, isTrial, err) = await RequestSongUrlOnceAsync(songId, level);
+        var (url, actualLevel, isTrial, err) = await RequestSongUrlOnceAsync(songId, level, ct);
         if (!string.IsNullOrWhiteSpace(url))
             return (url, actualLevel, isTrial, null);
 
         if (!string.Equals(level, "standard", StringComparison.OrdinalIgnoreCase))
         {
-            return await RequestSongUrlOnceAsync(songId, "standard");
+            return await RequestSongUrlOnceAsync(songId, "standard", ct);
         }
         return (null, null, false, err ?? "该歌曲暂无可用播放链接（可能需要 VIP 权限或受版权限制）");
     }
 
-    private async Task<(string? Url, string? ActualLevel, bool IsTrial, string? Error)> RequestSongUrlOnceAsync(string songId, string level)
+    private async Task<(string? Url, string? ActualLevel, bool IsTrial, string? Error)> RequestSongUrlOnceAsync(string songId, string level, CancellationToken ct)
     {
         var res = await _api.RequestAsync(NeteaseApis.SongUrlApi, new SongUrlRequest
         {
             Id = songId,
             Level = level
-        });
+        }, ct);
         if (!res.IsSuccess || res.Value?.SongUrls is null || res.Value.SongUrls.Length == 0)
             return (null, null, false, res.Error?.Message);
 
@@ -1005,22 +1011,22 @@ public sealed class NeteaseService
         return (url, item.Level, item.FreeTrialInfo is not null, null);
     }
 
-    public async Task<ParsedLyrics> GetLyricsAsync(string songId, bool cachedOnly = false)
+    public async Task<ParsedLyrics> GetLyricsAsync(string songId, bool cachedOnly = false, CancellationToken ct = default)
     {
-        var cachedJson = _cache.TryReadCachedLyricJson(songId);
-        if (!string.IsNullOrWhiteSpace(cachedJson))
+        ct.ThrowIfCancellationRequested();
+        if (_cache.TryReadCachedLyrics<CachedLyricDto>(songId) is { } cachedDto)
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
-                var cachedDto = JsonSerializer.Deserialize<CachedLyricDto>(cachedJson);
-                if (cachedDto is not null)
-                    return LyricParser.Parse(cachedDto.Lrc, cachedDto.Tlyric, cachedDto.Romalrc, cachedDto.Yrc, cachedDto.Ytlrc, cachedDto.Yromalrc);
+                return LyricParser.Parse(cachedDto.Lrc, cachedDto.Tlyric, cachedDto.Romalrc, cachedDto.Yrc, cachedDto.Ytlrc, cachedDto.Yromalrc);
             }
             catch { }
         }
 
         if (cachedOnly) return ParsedLyrics.Empty;
-        var res = await _api.RequestAsync(NeteaseApis.LyricApi, new LyricRequest { Id = songId });
+        var res = await _api.RequestAsync(NeteaseApis.LyricApi, new LyricRequest { Id = songId }, ct);
+        ct.ThrowIfCancellationRequested();
         if (!res.IsSuccess || res.Value is null)
             return ParsedLyrics.Empty;
 
@@ -1034,22 +1040,38 @@ public sealed class NeteaseService
             Ytlrc = v.YunTranslationLyric?.Lyric,
             Yromalrc = v.YunRomajiLyric?.Lyric
         };
-        _cache.SaveCachedLyricJson(songId, JsonSerializer.Serialize(dto));
+        _cache.SaveCachedLyrics(songId, dto);
+        ct.ThrowIfCancellationRequested();
         return LyricParser.Parse(dto.Lrc, dto.Tlyric, dto.Romalrc, dto.Yrc, dto.Ytlrc, dto.Yromalrc);
     }
 
-    private static TrackItem MapSong(EmittedSongDto s) => new()
+    private static TrackItem MapSong(EmittedSongDto s) => MapSong(s, null);
+
+    private static TrackItem MapSong(EmittedSongDto s, TrackMetadataPool? pool)
     {
-        Id = s.Id ?? string.Empty,
-        Name = s.Name ?? string.Empty,
-        Credits = s.Artists?.Where(a => !string.IsNullOrWhiteSpace(a.Name))
-                    .Select(a => new ArtistCredit(a.Id ?? "", a.Name!)).ToArray() ?? [],
-        AlbumName = s.Album?.Name ?? string.Empty,
-        AlbumId = s.Album?.Id ?? string.Empty,
-        CoverUrl = s.Album?.PictureUrl ?? string.Empty,
-        DurationMs = s.Duration,
-        IsVip = s.Fee == 1
-    };
+        var artists = s.Artists ?? [];
+        var credits = new ArtistCredit[artists.Length];
+        int count = 0;
+        foreach (var a in artists)
+        {
+            if (string.IsNullOrWhiteSpace(a.Name)) continue;
+            credits[count++] = pool?.Artist(a.Id ?? "", a.Name) ?? new ArtistCredit(a.Id ?? "", a.Name);
+        }
+        if (count != credits.Length) Array.Resize(ref credits, count);
+        var item = new TrackItem
+        {
+            Id = s.Id ?? string.Empty,
+            Name = s.Name ?? string.Empty,
+            Credits = credits,
+            AlbumName = s.Album?.Name ?? string.Empty,
+            AlbumId = s.Album?.Id ?? string.Empty,
+            CoverUrl = s.Album?.PictureUrl ?? string.Empty,
+            DurationMs = s.Duration,
+            IsVip = s.Fee == 1
+        };
+        pool?.ShareAlbum(item);
+        return item;
+    }
 
     private static List<TrackItem> AssignIndices(List<TrackItem> items)
     {

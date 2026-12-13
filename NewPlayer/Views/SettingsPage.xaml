@@ -141,6 +141,30 @@
 
                     <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
                         <StackPanel Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="HDR 歌词高亮" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="在开启 Windows HDR 的屏幕上提亮播放页和桌面歌词。其他屏幕保持原亮度。"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="HdrLyricsToggle" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="HdrLyricsToggle_Toggled" />
+                            </Grid>
+                            <Grid x:Name="HdrNitsRow" ColumnDefinitions="*,Auto" ColumnSpacing="20" Visibility="Collapsed">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="目标亮度（尼特）" FontSize="14" />
+                                    <TextBlock Text="可设为 100 至 2000。亮度受系统白点和屏幕峰值限制。"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <NumberBox x:Name="HdrNits" Grid.Column="1" Width="148" Minimum="100" Maximum="2000"
+                                           SmallChange="25" LargeChange="100" SpinButtonPlacementMode="Inline"
+                                           AutomationProperties.Name="HDR 歌词目标亮度（尼特）" ValueChanged="HdrNits_ValueChanged" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource FluentCardStyle}" Padding="18,14">
+                        <StackPanel Spacing="12">
                             <Grid ColumnSpacing="20">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />

@@ -104,7 +104,7 @@ public sealed class TrackItem
             _credits = value ?? [];
             if (_credits.Length != 0)
             {
-                _artists = string.Join(" / ", _credits.Select(a => a.Name));
+                _artists = _credits.Length == 1 ? _credits[0].Name : string.Join(" / ", _credits.Select(a => a.Name));
                 _primaryArtistId = _credits[0].Id;
             }
             CreditsChanged?.Invoke();
@@ -141,6 +141,30 @@ public sealed class TrackItem
     }
 
     public string Subtitle => string.IsNullOrWhiteSpace(AlbumName) ? Artists : $"{Artists} · {AlbumName}";
+}
+
+// Scoped to one playlist load. Only identical immutable metadata is shared.
+internal sealed class TrackMetadataPool
+{
+    private readonly Dictionary<string, ArtistCredit> _artists = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TrackItem> _albums = new(StringComparer.Ordinal);
+
+    public ArtistCredit Artist(string id, string name)
+    {
+        if (_artists.TryGetValue(id, out var existing) && existing.Name == name) return existing;
+        var credit = new ArtistCredit(id, name);
+        if (id.Length != 0 && id != "0") _artists[id] = credit;
+        return credit;
+    }
+
+    public void ShareAlbum(TrackItem item)
+    {
+        if (item.AlbumId.Length == 0 || item.AlbumId == "0" || _albums.TryAdd(item.AlbumId, item)) return;
+        var first = _albums[item.AlbumId];
+        item.AlbumId = first.AlbumId;
+        if (item.AlbumName == first.AlbumName) item.AlbumName = first.AlbumName;
+        if (item.CoverUrl == first.CoverUrl) item.CoverUrl = first.CoverUrl;
+    }
 }
 
 public sealed class PlaylistSummary

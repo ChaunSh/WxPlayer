@@ -16,6 +16,8 @@ public sealed class AppSettings
     public string PlayerLyricScaleMode { get; set; } = "Auto"; // "Auto" | "Custom"
     public int PlayerLyricScalePercent { get; set; } = 100;    // 60 ~ 180 (%)
     public bool EnableFluidBackground { get; set; } = true;
+    public bool EnableHdrLyrics { get; set; }
+    public int HdrLyricNits { get; set; } = 600;
     public int DiskCacheLimitMb { get; set; } = 256;
 
     // Song download preferences

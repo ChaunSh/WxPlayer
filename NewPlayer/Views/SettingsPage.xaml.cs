@@ -75,6 +75,9 @@ public sealed partial class SettingsPage : Page
             LyricScalePercentText.Text = $"{(int)LyricScaleSlider.Value}%";
             LyricScaleSliderRow.Visibility = s.PlayerLyricScaleMode == "Custom" ? Visibility.Visible : Visibility.Collapsed;
             SwFluidBg.IsOn = s.EnableFluidBackground;
+            HdrLyricsToggle.IsOn = s.EnableHdrLyrics;
+            HdrNits.Value = Math.Clamp(s.HdrLyricNits, 100, 2000);
+            HdrNitsRow.Visibility = s.EnableHdrLyrics ? Visibility.Visible : Visibility.Collapsed;
             SwMinToTray.IsOn = s.MinimizeToTrayOnClose;
             SwGlobalHotkeys.IsOn = s.EnableGlobalHotkeys;
 
@@ -417,6 +420,25 @@ public sealed partial class SettingsPage : Page
             LyricScalePercentText.Text = $"{pct}%";
         if (_loading || !IsLoaded) return;
         AppServices.Settings.Settings.PlayerLyricScalePercent = Math.Clamp(pct, 60, 180);
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void HdrLyricsToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        HdrNitsRow.Visibility = HdrLyricsToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        AppServices.Settings.Settings.EnableHdrLyrics = HdrLyricsToggle.IsOn;
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void HdrNits_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_loading || !IsLoaded) return;
+        var settings = AppServices.Settings.Settings;
+        int nits = Math.Clamp(double.IsFinite(args.NewValue) ? (int)Math.Round(args.NewValue) : settings.HdrLyricNits, 100, 2000);
+        if (sender.Value != nits) sender.Value = nits;
+        if (settings.HdrLyricNits == nits) return;
+        settings.HdrLyricNits = nits;
         AppServices.Settings.SaveSettings();
     }
 

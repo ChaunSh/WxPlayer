@@ -246,3 +246,50 @@ ticks += 121000;
 await resolver.RefreshAsync(tagged);
 Check(resolver.CanOpen(tagged.Credits[1]), "Temporarily unavailable artist never retried");
 Console.WriteLine("PASS  Missing, ambiguous and recovered artist metadata");
+
+var hdr = LyricLuminance.Resolve(true, 600, 200, 1000);
+Check(hdr.IsHdr && hdr.PaperWhite == 2.5f && hdr.Highlight == 7.5f, "Linear scRGB white levels");
+Check(LyricLuminance.Resolve(true, 2000, 160, 640).Highlight == 8f, "Respect display limit");
+Check(LyricLuminance.Resolve(true, 5000, 160, 0).Highlight == 25f, "Bound requests even without peak info");
+Check(!LyricLuminance.Resolve(false, 600, 200, 1000).IsHdr &&
+      !LyricLuminance.Resolve(true, 100, 200, 1000).IsHdr &&
+      !LyricLuminance.Resolve(true, 600, double.NaN, 1000).IsHdr &&
+      !LyricLuminance.Resolve(true, 600, 200, 180).IsHdr, "SDR fallback and low brightness");
+var orange = LyricLuminance.LinearColor(255, 128, 0, 128, hdr.Highlight);
+Check(orange.X == hdr.Highlight && orange.Y > 1.61f && orange.Y < 1.63f &&
+      orange.Z == 0 && orange.W == 128 / 255f, "Linear colored highlight with unchanged alpha");
+Console.WriteLine("PASS  HDR target, monitor peak, SDR fallback and desktop theme colors");
+
+var pool = new TrackMetadataPool();
+var singer = pool.Artist("17", "歌手");
+Check(ReferenceEquals(singer, pool.Artist("17", "歌手")), "Share identical artist");
+Check(pool.Artist("17", "別名").Name == "別名" && pool.Artist("0", "歌手").Id == "0", "Preserve alternate credits");
+var albumTrack = new TrackItem { AlbumId = "11", AlbumName = "同一张专辑", CoverUrl = "test", Credits = [singer] };
+var alternate = new TrackItem { AlbumId = "11", AlbumName = new string(albumTrack.AlbumName.ToCharArray()), CoverUrl = "other" };
+pool.ShareAlbum(albumTrack);
+pool.ShareAlbum(alternate);
+Check(ReferenceEquals(albumTrack.AlbumName, alternate.AlbumName) && alternate.CoverUrl == "other", "Album fields");
+Console.WriteLine("PASS  Playlist metadata reuse preserves alternate names and covers");
+
+var scratch = Directory.CreateTempSubdirectory("WxPlayerChecks-");
+try
+{
+    string path = Path.Combine(scratch.FullName, "queue.json");
+    var opts = new System.Text.Json.JsonSerializerOptions { IgnoreReadOnlyProperties = true };
+    JsonFile.Write(path, new QueueSnapshot { Tracks = Enumerable.Repeat(albumTrack, 500).ToList(), CurrentIndex = 123 }, opts);
+    var snapshot = JsonFile.Read<QueueSnapshot>(path, opts)!;
+    Check(snapshot.Tracks.Count == 500 && snapshot.CurrentIndex == 123 && snapshot.Tracks[499].Credits[0] == singer,
+        "Large Unicode playback queue round trip");
+    JsonFile.Write(path, new AppSettings { EnableHdrLyrics = true, HdrLyricNits = 950 }, opts);
+    try { JsonFile.Write(path, double.NaN); } catch (ArgumentException) { }
+    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: true, HdrLyricNits: 950 }
+        && scratch.GetFiles().Length == 1, "A failed write must preserve settings and remove temporary file");
+    File.WriteAllText(path, "{}", System.Text.Encoding.UTF8);
+    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: false, HdrLyricNits: 600 }, "Default settings and UTF-8 BOM");
+    Console.WriteLine("PASS  Streamed queue, settings persistence, interrupted write and HDR defaults");
+}
+finally
+{
+    foreach (var file in scratch.GetFiles()) file.Delete();
+    scratch.Delete();
+}

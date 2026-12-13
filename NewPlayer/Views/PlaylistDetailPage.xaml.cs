@@ -16,6 +16,7 @@ namespace NewPlayer.Views;
 public sealed partial class PlaylistDetailPage : Page
 {
     private DetailNavigationArgs? _args;
+    private CancellationTokenSource? _loadCts;
     private List<TrackItem> _allTracks = [];
     private List<TrackItem> _displayedTracks = [];
 
@@ -210,6 +211,7 @@ public sealed partial class PlaylistDetailPage : Page
             args.FilterExpanded = SortFilterToggleBtn.IsChecked == true;
             args.Filter = FilterBox.Text;
         }
+        _loadCts?.Cancel();
         base.OnNavigatedFrom(e);
     }
 
@@ -243,12 +245,17 @@ public sealed partial class PlaylistDetailPage : Page
 
     private async Task LoadDetailAsync(DetailNavigationArgs args)
     {
+        _loadCts?.Cancel();
+        using var cts = new CancellationTokenSource();
+        _loadCts = cts;
+        LoadingRing.Visibility = Visibility.Visible;
         LoadingRing.IsActive = true;
         try
         {
             if (args.Kind == "album")
             {
-                var (info, tracks) = await AppServices.Netease.GetAlbumDetailAsync(args.Id);
+                var (info, tracks) = await AppServices.Netease.GetAlbumDetailAsync(args.Id, cts.Token);
+                if (cts.IsCancellationRequested) return;
                 _allTracks = tracks;
                 if (info is not null)
                 {
@@ -263,14 +270,17 @@ public sealed partial class PlaylistDetailPage : Page
             }
             else if (args.Kind == "daily")
             {
-                _allTracks = await AppServices.Netease.GetDailyRecommendSongsAsync();
+                var tracks = await AppServices.Netease.GetDailyRecommendSongsAsync(cts.Token);
+                if (cts.IsCancellationRequested) return;
+                _allTracks = tracks;
                 TitleText.Text = "每日歌曲推荐";
                 DescriptionText.Text = "网易云音乐 · 个性推荐";
                 MetaText.Text = $"根据你的音乐口味生成 · 共 {_allTracks.Count} 首歌曲";
             }
             else
             {
-                var (info, tracks) = await AppServices.Netease.GetPlaylistDetailAsync(args.Id);
+                var (info, tracks) = await AppServices.Netease.GetPlaylistDetailAsync(args.Id, cts.Token);
+                if (cts.IsCancellationRequested) return;
                 _allTracks = tracks;
                 if (info is not null)
                 {
@@ -299,14 +309,20 @@ public sealed partial class PlaylistDetailPage : Page
             ApplySortAndFilter();
             RestorePosition();
         }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            App.MainWindowInstance?.ShowToast($"歌单加载失败，{ex.Message}", InfoBarSeverity.Warning);
+            if (!cts.IsCancellationRequested)
+                App.MainWindowInstance?.ShowToast($"歌单加载失败，{ex.Message}", InfoBarSeverity.Warning);
         }
         finally
         {
-            LoadingRing.IsActive = false;
-            LoadingRing.Visibility = Visibility.Collapsed;
+            if (_loadCts == cts)
+            {
+                _loadCts = null;
+                LoadingRing.IsActive = false;
+                LoadingRing.Visibility = Visibility.Collapsed;
+            }
         }
     }
 

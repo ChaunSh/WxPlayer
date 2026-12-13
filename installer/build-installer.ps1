@@ -1,21 +1,28 @@
 param(
-    [string]$Version = "1.0.0",
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "1.2.0",
     [string]$NugetSource = ""
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $csproj = Join-Path $repoRoot "NewPlayer\NewPlayer.csproj"
-$pubDir = Join-Path $repoRoot "publish\win-x64"
-$issPath = Join-Path $PSScriptRoot "NewPlayer.iss"
+$pubDir = Join-Path $repoRoot "publish\WxPlayer-$Version-x64"
+$issPath = Join-Path $PSScriptRoot "WxPlayer.iss"
 
 Write-Host "[1/2] Publishing self-contained Release x64..."
-if (Test-Path $pubDir) { Remove-Item $pubDir -Recurse -Force }
+if (Test-Path -LiteralPath $pubDir) {
+    $previous = Get-Item -LiteralPath $pubDir
+    if ($previous.LinkType -or $previous.FullName -ne $pubDir) { throw "Unexpected publish path" }
+    Rename-Item -LiteralPath $pubDir -NewName "$($previous.Name)-$(Get-Date -Format yyyyMMdd-HHmmss)"
+}
 $pubArgs = @(
     "publish", $csproj,
     "-c", "Release",
     "-p:Platform=x64",
+    "-p:Version=$Version",
+    "-p:UseSharedCompilation=false",
     "-p:SelfContained=true",
+    "-p:WindowsAppSDKSelfContained=true",
     "-p:UseRidGraph=true",
     "-p:PublishTrimmed=false",
     "-p:DebugType=none",
@@ -30,8 +37,12 @@ if (-not [string]::IsNullOrWhiteSpace($NugetSource)) {
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
 Write-Host "[2/2] Compiling Inno Setup installer..."
+foreach ($required in 'WxPlayer.exe','WxPlayer.dll','resources.pri','Assets\app.ico','Assets\app.png','coreclr.dll','Microsoft.ui.xaml.dll','Microsoft.Graphics.Canvas.dll') {
+    if (!(Test-Path -LiteralPath (Join-Path $pubDir $required) -PathType Leaf)) { throw "Missing release file $required" }
+}
 $isccCandidates = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "$env:USERPROFILE\AppData\Local\Programs\Inno Setup 6\ISCC.exe",
     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
     "C:\Program Files\Inno Setup 6\ISCC.exe"
 )
@@ -45,7 +56,7 @@ if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found. Install via: winget 
 & $iscc "/DMyAppVersion=$Version" "/DPublishDir=$pubDir" $issPath
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-$outExe = Join-Path $PSScriptRoot "Output\NewPlayer-Setup-$Version-x64.exe"
+$outExe = Join-Path $PSScriptRoot "Output\WxPlayer-Setup-$Version-x64.exe"
 if (Test-Path $outExe) {
     $fi = Get-Item $outExe
     $hash = (Get-FileHash $outExe -Algorithm SHA256).Hash

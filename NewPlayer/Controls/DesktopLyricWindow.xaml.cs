@@ -68,6 +68,10 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private readonly AudioPlaybackService _playback;
     private readonly SettingsService _settings;
     private readonly HotLyricAcrylicHost _acrylicHost = new();
+    private readonly LyricDisplay _display = new();
+    private volatile DesktopHdrSurface? _hdr;
+    private readonly Action<CanvasDrawingSession, LyricLuminance> _drawLyrics;
+    private bool _hdrVisible;
     private readonly DispatcherTimer _transientBgTimer;
     private readonly DispatcherTimer _topmostTimer;
 
@@ -93,7 +97,9 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private CachedLineGeometry? _removingGeom;
     private int _lastActiveLineIndex = -1;
     private DateTimeOffset _lineSwitchTime = DateTimeOffset.MinValue;
-    private string _styleFingerprint = string.Empty;
+    private (float Width, float Main, float Secondary, float Stroke) _dimensions;
+    private string _compositeFont = "";
+    private Color _lyricColor, _karaokeColor, _lyricStroke, _karaokeStroke;
     private bool _secondaryIsTranslation;
 
     public event Action? OpenSettingsRequested;
@@ -103,6 +109,11 @@ public sealed partial class DesktopLyricWindow : WindowEx
         InitializeComponent();
         _playback = playback;
         _settings = settings;
+        _drawLyrics = DrawLyrics;
+        _display.Changed += RebuildHdr;
+        HdrHost.SizeChanged += (_, _) => RebuildHdr();
+        HdrHost.Loaded += (_, _) => RebuildHdr();
+        _settings.SettingsChanged += OnHdrSettings;
 
         _transientBgTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _transientBgTimer.Tick += (_, _) =>
@@ -143,6 +154,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
                 ResetWindowPosition();
             ApplySettings();
             OnTrackChanged(_playback.CurrentTrack);
+            SetHdrVisible(_settings.Settings.DesktopLyric.Enabled && !_hiddenByPause && !_hiddenByFullscreen);
             _topmostTimer.Start();
         });
     }
@@ -190,7 +202,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
             if (args.DidPositionChange || args.DidSizeChange)
             {
                 SaveWindowBounds();
-                _isStyleDirty = true;
+                if (args.DidSizeChange) _isStyleDirty = true;
             }
         };
     }
@@ -235,6 +247,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         {
             AppWindow.Show(false);
             _acrylicHost.SyncSize();
+            SetHdrVisible(true);
             LyricCanvas.Paused = false;
             _topmostTimer.Start();
             EnsureTopmost();
@@ -250,6 +263,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         _isTransientBgVisible = false;
         _acrylicHost.SetOpacity(0f);
         LyricCanvas.Paused = true;
+        SetHdrVisible(false);
         AppWindow.Hide();
     }
 
@@ -268,6 +282,10 @@ public sealed partial class DesktopLyricWindow : WindowEx
         _playback.PlaybackStateChanged -= OnPlaybackStateChanged;
         _playback.LyricsChanged -= OnLyricsChanged;
         _settings.DesktopLyricSettingsChanged -= ApplySettings;
+        _settings.SettingsChanged -= OnHdrSettings;
+        _display.Changed -= RebuildHdr;
+        _display.Dispose();
+        ReleaseHdr();
         if (_windowManager is not null)
         {
             _windowManager.WindowMessageReceived -= WindowManager_WindowMessageReceived;
@@ -298,6 +316,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         {
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
+                if (!_isExiting && _display.Light.IsHdr) RebuildHdr();
                 if (!_isExiting && _settings.Settings.DesktopLyric.AutoResetWindowPos && IsWindowOutsideScreen())
                     ResetWindowPosition();
             });
@@ -351,7 +370,6 @@ public sealed partial class DesktopLyricWindow : WindowEx
             double lum = 0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B;
             var fgBrush = new SolidColorBrush(lum > 165 ? Color.FromArgb(235, 24, 24, 24) : Color.FromArgb(245, 255, 255, 255));
             HeaderTrackText.Foreground = fgBrush;
-            TitleEmblemPath.Fill = fgBrush;
             PrevIconPath.Fill = fgBrush;
             PlayPauseIconPath.Fill = fgBrush;
             NextIconPath.Fill = fgBrush;
@@ -445,7 +463,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isExiting) return;
-            HeaderTrackText.Text = track is null ? "NewPlayer" : $"{track.Name} - {track.Artists}";
+            HeaderTrackText.Text = track is null ? "WxPlayer" : $"{track.Name} - {track.Artists}";
         });
     }
 
@@ -477,13 +495,41 @@ public sealed partial class DesktopLyricWindow : WindowEx
         if (!_settings.Settings.DesktopLyric.Enabled || _hiddenByFullscreen || _hiddenByPause)
         {
             LyricCanvas.Paused = true;
+            SetHdrVisible(false);
             AppWindow.Hide();
         }
         else
         {
             AppWindow.Show(false);
+            SetHdrVisible(true);
             LyricCanvas.Paused = false;
         }
+    }
+
+    private void OnHdrSettings() => DispatcherQueue.TryEnqueue(() => SetHdrVisible(_hdrVisible));
+
+    private void SetHdrVisible(bool visible)
+    {
+        if (_isExiting) return;
+        _hdrVisible = visible;
+        var settings = _settings.Settings;
+        _display.Configure(AppWindow.Id, visible && settings.EnableHdrLyrics, settings.HdrLyricNits);
+    }
+
+    private void ReleaseHdr()
+    {
+        var previous = _hdr;
+        _hdr = null;
+        previous?.Dispose();
+    }
+
+    private void RebuildHdr()
+    {
+        ReleaseHdr();
+        if (_isExiting || !_display.Light.IsHdr || !HdrHost.IsLoaded ||
+            HdrHost.ActualWidth < 1 || HdrHost.ActualHeight < 1) return;
+        try { _hdr = new DesktopHdrSurface(HdrHost, _display.Light); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { System.Diagnostics.Debug.WriteLine(ex); }
     }
 
     private void UpdateFrameRateTarget()
@@ -538,10 +584,27 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private void LyricCanvas_Draw(ICanvasAnimatedControl sender, CanvasAnimatedDrawEventArgs args)
     {
         if (_isExiting) return;
+        var size = sender.Size;
+        _frameWidth = (float)size.Width;
+        _frameHeight = (float)size.Height;
+        if (_hdr is { } hdr)
+        {
+            try { if (hdr.Draw(_drawLyrics)) return; }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                DispatcherQueue.TryEnqueue(() => { if (_hdr == hdr) ReleaseHdr(); });
+                _isStyleDirty = true;
+            }
+        }
+        DrawLyrics(args.DrawingSession, default);
+    }
 
-        var ds = args.DrawingSession;
-        float totalW = (float)sender.Size.Width;
-        float totalH = (float)sender.Size.Height;
+    private float _frameWidth, _frameHeight;
+
+    private void DrawLyrics(CanvasDrawingSession ds, LyricLuminance light)
+    {
+        float totalW = _frameWidth, totalH = _frameHeight;
         if (totalW <= 24 || totalH <= 24) return;
 
         var cfg = _settings.Settings.DesktopLyric;
@@ -591,13 +654,13 @@ public sealed partial class DesktopLyricWindow : WindowEx
             }
             else
             {
-                mainText = track is not null ? track.Name : "NewPlayer";
+                mainText = track is not null ? track.Name : "WxPlayer";
                 secondaryText = doubleLine ? track?.Artists : null;
             }
         }
         else
         {
-            mainText = track is not null ? track.Name : "NewPlayer · 热词桌面歌词";
+            mainText = track is not null ? track.Name : "WxPlayer · 热词桌面歌词";
             secondaryText = doubleLine ? track?.Artists : null;
         }
 
@@ -606,16 +669,25 @@ public sealed partial class DesktopLyricWindow : WindowEx
             ? (height < 60f ? 60f / 160f : height < 160f ? height / 160f : 1.0f)
             : 0f;
 
-        var lyricColor = ParseHexColor(cfg.LyricColor, Colors.White);
-        var karaokeColor = ParseHexColor(cfg.KaraokeColor, Color.FromArgb(255, 255, 160, 77));
-        var lyricStroke = ParseHexColor(cfg.LyricStrokeColor, Colors.Black);
-        var karaokeStroke = ParseHexColor(cfg.KaraokeStrokeColor, Colors.Black);
+        bool styleChanged = _isStyleDirty;
+        if (styleChanged)
+        {
+            _isStyleDirty = false;
+            _compositeFont = cfg.GetCompositeFontFamily();
+            _lyricColor = ParseHexColor(cfg.LyricColor, Colors.White);
+            _karaokeColor = ParseHexColor(cfg.KaraokeColor, Color.FromArgb(255, 255, 160, 77));
+            _lyricStroke = ParseHexColor(cfg.LyricStrokeColor, Colors.Black);
+            _karaokeStroke = ParseHexColor(cfg.KaraokeStrokeColor, Colors.Black);
+        }
+        var lyricColor = _lyricColor;
+        var karaokeColor = _karaokeColor;
+        var lyricStroke = _lyricStroke;
+        var karaokeStroke = _karaokeStroke;
 
         byte glowAlpha = cfg.TextShadowEnabled ? (byte)((strokeFlag ? 0.25 : 0.90) * 255) : (byte)0;
         var glowColor = Color.FromArgb(glowAlpha, 0, 0, 0);
 
-        string compositeFont = cfg.GetCompositeFontFamily();
-        string fp = $"{compositeFont}|{cfg.IsBold}|{cfg.IsItalic}|{strokeWidth:F2}|{mainH:F1}|{secH:F1}|{width:F0}";
+        var dimensions = (width, mainH, secH, strokeWidth);
 
         if (_resetLineState)
         {
@@ -625,13 +697,12 @@ public sealed partial class DesktopLyricWindow : WindowEx
             _removingGeom = null;
         }
 
-        if (_isStyleDirty || _styleFingerprint != fp)
+        if (styleChanged || _dimensions != dimensions)
         {
-            _isStyleDirty = false;
             _mainGeom?.Dispose(); _mainGeom = null;
             _secondaryGeom?.Dispose(); _secondaryGeom = null;
             _removingGeom?.Dispose(); _removingGeom = null;
-            _styleFingerprint = fp;
+            _dimensions = dimensions;
         }
 
         if (activeIdx != _lastActiveLineIndex && activeIdx >= 0)
@@ -646,7 +717,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         if (_mainGeom is null || _mainGeom.Text != mainText)
         {
             _mainGeom?.Dispose();
-            _mainGeom = BuildCachedLine(sender, mainText, compositeFont, cfg.IsBold, cfg.IsItalic, mainH, strokeWidth);
+            _mainGeom = BuildCachedLine(ds, mainText, _compositeFont, cfg.IsBold, cfg.IsItalic, mainH, strokeWidth);
         }
 
         if (doubleLine && !string.IsNullOrWhiteSpace(secondaryText))
@@ -654,7 +725,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
             if (_secondaryGeom is null || _secondaryGeom.Text != secondaryText)
             {
                 _secondaryGeom?.Dispose();
-                _secondaryGeom = BuildCachedLine(sender, secondaryText, compositeFont, cfg.IsBold, cfg.IsItalic, secH, strokeWidth);
+                _secondaryGeom = BuildCachedLine(ds, secondaryText, _compositeFont, cfg.IsBold, cfg.IsItalic, secH, strokeWidth);
             }
         }
         else if (_secondaryGeom is not null)
@@ -742,7 +813,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
                     {
                         ds.Transform = remMatrix;
                         DrawLineClassic(ds, _removingGeom, width, mainH, cfg.Alignment, 1.0, 1.0 - easedScale,
-                            cfg.KaraokeEnabled, lowFps, lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor);
+                            cfg.KaraokeEnabled, lowFps, lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, light: light);
                     }
                     else
                     {
@@ -751,7 +822,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
                         {
                             cds.Transform = remMatrix;
                             DrawLineClassic(cds, _removingGeom, width, mainH, cfg.Alignment, 1.0, 1.0 - easedScale,
-                                cfg.KaraokeEnabled, true, lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor);
+                                cfg.KaraokeEnabled, true, lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, light: light);
                         }
                         using var blur = new GaussianBlurEffect
                         {
@@ -778,7 +849,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
                 double secPlay = _secondaryIsTranslation ? playProgress : 0.0;
                 DrawLineClassic(ds, _secondaryGeom, width, secH, cfg.Alignment, secPlay, 1.0,
                     cfg.KaraokeEnabled && _secondaryIsTranslation, lowFps,
-                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, _secondaryIsTranslation ? panProgress : 0);
+                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, _secondaryIsTranslation ? panProgress : 0, light);
             }
 
             if (_mainGeom is not null)
@@ -786,7 +857,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
                 ds.Transform = baseMatrix * Matrix3x2.CreateTranslation(0, (float)(moveProgress * mainH));
                 DrawLineClassic(ds, _mainGeom, width, mainH, cfg.Alignment, playProgress, easedScale,
                     cfg.KaraokeEnabled, lowFps,
-                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, panProgress);
+                    lyricColor, karaokeColor, lyricStroke, karaokeStroke, glowColor, panProgress, light);
             }
 
             ds.Transform = Matrix3x2.Identity;
@@ -836,7 +907,21 @@ public sealed partial class DesktopLyricWindow : WindowEx
         return new CachedLineGeometry(text, fill, stroke, normBounds, fontSize);
     }
 
-    private static void DrawLineClassic(
+    // Win2D copies the stops into each native brush. Reuse the small managed arrays on the draw thread.
+    private readonly CanvasGradientStop[] _stops = new CanvasGradientStop[4];
+    private readonly CanvasGradientStopHdr[] _stopsHdr = new CanvasGradientStopHdr[4];
+
+    private CanvasLinearGradientBrush SweepBrush(CanvasDrawingSession ds, Color lit, Color normal,
+        float p, float feather, float width)
+    {
+        _stops[0] = new(0, lit);
+        _stops[1] = new(p, lit);
+        _stops[2] = new(feather, normal);
+        _stops[3] = new(1, normal);
+        return new CanvasLinearGradientBrush(ds, _stops) { StartPoint = Vector2.Zero, EndPoint = new(width, 0) };
+    }
+
+    private void DrawLineClassic(
         CanvasDrawingSession ds,
         CachedLineGeometry geom,
         float containerWidth,
@@ -851,7 +936,8 @@ public sealed partial class DesktopLyricWindow : WindowEx
         Color strokeColor1,
         Color strokeColor2,
         Color glowColor,
-        double? panProgress = null)
+        double? panProgress = null,
+        LyricLuminance light = default)
     {
         double scale = (1.0 - ShowInitScale) * scaleProgress + ShowInitScale;
         double textW = geom.Bounds.Width;
@@ -894,7 +980,14 @@ public sealed partial class DesktopLyricWindow : WindowEx
             ds.DrawImage(blur);
         }
 
-        if (!karaokeEnabled || playProgress <= 0.001)
+        if (light.IsHdr)
+        {
+            double progress = karaokeEnabled ? playProgress : 0;
+            if (geom.Stroke is not null)
+                DrawHdrInk(ds, geom.Stroke, strokeColor1, strokeColor2, light.PaperWhite, light.PaperWhite, progress, textW);
+            DrawHdrInk(ds, geom.Fill, fillColor1, fillColor2, light.PaperWhite, light.Highlight, progress, textW);
+        }
+        else if (!karaokeEnabled || playProgress <= 0.001)
         {
             if (geom.Stroke is not null) ds.DrawCachedGeometry(geom.Stroke, strokeColor1);
             ds.DrawCachedGeometry(geom.Fill, fillColor1);
@@ -911,37 +1004,42 @@ public sealed partial class DesktopLyricWindow : WindowEx
 
             if (geom.Stroke is not null)
             {
-                var strokeStops = new[]
-                {
-                    new CanvasGradientStop(0f, strokeColor2),
-                    new CanvasGradientStop(p, strokeColor2),
-                    new CanvasGradientStop(feather, strokeColor1),
-                    new CanvasGradientStop(1f, strokeColor1)
-                };
-                using var sBrush = new CanvasLinearGradientBrush(ds, strokeStops)
-                {
-                    StartPoint = Vector2.Zero,
-                    EndPoint = new Vector2((float)textW, 0)
-                };
+                using var sBrush = SweepBrush(ds, strokeColor2, strokeColor1, p, feather, (float)textW);
                 ds.DrawCachedGeometry(geom.Stroke, sBrush);
             }
 
-            var fillStops = new[]
-            {
-                new CanvasGradientStop(0f, fillColor2),
-                new CanvasGradientStop(p, fillColor2),
-                new CanvasGradientStop(feather, fillColor1),
-                new CanvasGradientStop(1f, fillColor1)
-            };
-            using var fBrush = new CanvasLinearGradientBrush(ds, fillStops)
-            {
-                StartPoint = Vector2.Zero,
-                EndPoint = new Vector2((float)textW, 0)
-            };
+            using var fBrush = SweepBrush(ds, fillColor2, fillColor1, p, feather, (float)textW);
             ds.DrawCachedGeometry(geom.Fill, fBrush);
         }
 
         ds.Transform = prev;
+    }
+
+    private void DrawHdrInk(CanvasDrawingSession ds, CanvasCachedGeometry geometry,
+        Color normal, Color lit, float white, float peak, double progress, double width)
+    {
+        static Vector4 Linear(Color c, float level) => LyricLuminance.LinearColor(c.R, c.G, c.B, c.A, level);
+        if (progress <= 0.001 || progress >= 0.999 || (normal == lit && white == peak))
+        {
+            using var ink = CanvasSolidColorBrush.CreateHdr(ds,
+                progress >= 0.999 ? Linear(lit, peak) : Linear(normal, white));
+            ds.DrawCachedGeometry(geometry, ink);
+            return;
+        }
+        float p = (float)progress;
+        float end = (float)Math.Min(p + 10.0 / Math.Max(1, width), 1.0);
+        var a = Linear(lit, peak);
+        var b = Linear(normal, white);
+        _stopsHdr[0] = new(0, a);
+        _stopsHdr[1] = new(p, a);
+        _stopsHdr[2] = new(end, b);
+        _stopsHdr[3] = new(1, b);
+        using var brush = CanvasLinearGradientBrush.CreateHdr(ds, _stopsHdr,
+            CanvasEdgeBehavior.Clamp, CanvasAlphaMode.Premultiplied, CanvasColorSpace.ScRgb,
+            CanvasColorSpace.ScRgb, CanvasBufferPrecision.Precision16Float);
+        brush.StartPoint = Vector2.Zero;
+        brush.EndPoint = new Vector2((float)width, 0);
+        ds.DrawCachedGeometry(geometry, brush);
     }
 
     private static double EaseOutExponential(double t, double exponent)

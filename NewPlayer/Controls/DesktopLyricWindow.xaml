@@ -4,7 +4,7 @@
                   xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
                   xmlns:toolkit="using:BlueFire.Toolkit.WinUI3"
                   xmlns:local="using:NewPlayer.Controls"
-                  Title="HotLyric · NewPlayer"
+                  Title="HotLyric · WxPlayer"
                   MinWidth="360"
                   MinHeight="100">
     <Grid x:Name="LayoutRoot" Background="Transparent" RequestedTheme="Dark">
@@ -32,20 +32,9 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- Left: App Emblem + Track Title -->
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Border Width="20" Height="20" CornerRadius="10" Background="#28FFFFFF">
-                            <Viewbox Width="10" Height="10" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Path x:Name="TitleEmblemPath" Fill="White" Data="M 8,5 L 19,12 L 8,19 Z" />
-                            </Viewbox>
-                        </Border>
-                        <TextBlock x:Name="HeaderTrackText"
-                                   Text="NewPlayer"
-                                   FontSize="12.5"
-                                   Foreground="White"
-                                   VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                    <TextBlock x:Name="HeaderTrackText" Grid.Column="0" Margin="4,0,8,0"
+                               Text="WxPlayer" FontSize="12.5" Foreground="White"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
 
                     <!-- Center: Solid Monochrome Transport Controls -->
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
@@ -99,6 +88,7 @@
                                           IsFixedTimeStep="True"
                                           Draw="LyricCanvas_Draw"
                                           Update="LyricCanvas_Update" />
+            <Grid x:Name="HdrHost" IsHitTestVisible="False" />
         </Grid>
 
         <!-- HotLyric 8-Edge/Corner ResizePanel -->

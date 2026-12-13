@@ -1,8 +1,10 @@
-# NewPlayer
+# WxPlayer
+
+<img src="NewPlayer/Assets/app.png" width="84" height="84" alt="WxPlayer" />
 
 > 轻量级、原生流畅的 **WinUI 3 + .NET 10** 第三方网易云音乐桌面客户端。
 
-`NewPlayer` 结合了 **HyPlayer** 的网易云音乐接口内核、**LyricEase** 的 Fluent Design 界面美学与动效体验，以及 **HotLyric（热词）** 同款桌面歌词引擎，面向 Windows 10 / 11 提供低内存占用、开箱即用的本地听歌、歌词欣赏、云盘管理与高音质下载体验。
+`WxPlayer` 结合了 **HyPlayer** 的网易云音乐接口内核、**LyricEase** 的 Fluent Design 界面美学与动效体验，以及 **HotLyric（热词）** 同款桌面歌词引擎，面向 Windows 10 / 11 提供低内存占用、开箱即用的本地听歌、歌词欣赏、云盘管理与高音质下载体验。
 
 ---
 
@@ -14,7 +16,8 @@
 - **沉浸全屏播放页**：支持从底部平滑滑入 / 滑出转场、Win2D 高斯模糊专辑封面动态流体背景、60fps 逐字卡拉 OK 扫光与弹簧阻尼滚动歌词、翻译与罗马音切换，以及歌词大小自适应或按百分比（60% ~ 180%）缩放。
 - **全中文音质选择**：支持标准音质、较高音质、极高音质、无损音质、Hi-Res 无损、高清环绕声、沉浸环绕声、超清母带，高音质不可用时自动平滑回落。
 - **原生音频与系统集成**：基于 Windows MediaFoundation (`MediaPlayer`) 流式解码，支持 SMTC 系统媒体控制、音频输出设备实时热切换、系统托盘驻留与全局快捷键。
-- **低内存优化**：歌单/云盘/搜索列表全虚拟化渲染、封面按展示尺寸分级拉取缩略图、沉浸页收起时自动暂停 Win2D 流体背景与歌词重绘、切歌及时释放旧音频流资源。
+- **内存管理**支持列表虚拟化、歌单内复用艺人和专辑信息、流式读写队列和封面。离开歌单或切歌时取消未完成的加载。手动翻阅歌词时会保留较多相邻行，恢复跟随后逐步释放远处的旧行。
+- **HDR 歌词高亮**可在「设置 → 常规与音频」中开启。目标亮度默认为 600 尼特，可调范围为 100 至 2000 尼特。播放页和桌面歌词分别跟随所在屏幕的 Windows HDR 状态。目标高于屏幕报告的峰值时会限制亮度，低于系统 SDR 白色亮度时保留原有显示。桌面歌词沿用所选配色和卡拉 OK 开关。
 
 ### 热词同款桌面歌词
 
@@ -63,7 +66,9 @@
 
 ### 方式一：直接下载安装程序（推荐）
 
-前往 [Releases](https://github.com/ChaunSh/WxPlayer/releases) 页面下载最新版 **`NewPlayer-Setup-x.y.z-x64.exe`**：
+前往 [Releases](https://github.com/ChaunSh/WxPlayer/releases) 页面下载最新版 **`WxPlayer-Setup-x.y.z-x64.exe`**。
+
+WxPlayer 自 v1.2.0 起独立安装，可与 NewPlayer 共存。首次使用需要重新登录，旧版设置、队列和缓存不会自动迁移。
 
 - 支持 **Windows 10 (19041+) / Windows 11 x64**；
 - 已完整自包含 `.NET 10` 与 `Windows App SDK 1.7` 运行时，**无需额外安装任何运行库**；
@@ -90,17 +95,17 @@ dotnet build NewPlayer.sln -c Release -p:Platform=x64
 **发布完全自包含版本并打包安装程序**：
 
 ```powershell
-.\installer\build-installer.ps1 -Version "1.0.1"
+.\installer\build-installer.ps1 -Version "1.2.0"
 ```
 
-生成的安装包位于 `installer\Output\NewPlayer-Setup-1.0.1-x64.exe`。
+生成的安装包位于 `installer\Output\WxPlayer-Setup-1.2.0-x64.exe`。
 
 ---
 
 ## 项目结构
 
 ```text
-NewPlayer/
+WxPlayer/
 ├── NewPlayer/                    # WinUI 3 主程序源码
 │   ├── Assets/                   # 图标、FluentUISystemIcons 字体与占位图
 │   ├── Controls/                 # Win2D 歌词画布、流体封面背景、播放控制栏、热词桌面歌词控件
@@ -121,10 +126,10 @@ NewPlayer/
 
 所有用户配置、会话、队列、下载历史与磁盘缓存均保存在本地用户目录（不写注册表配置）：
 
-- `%LOCALAPPDATA%\NewPlayer\settings.json`：应用与桌面歌词设置
-- `%LOCALAPPDATA%\NewPlayer\downloads.json`：下载历史记录
-- `%LOCALAPPDATA%\NewPlayer\Cache\`：专辑封面与歌词 LRU 磁盘缓存（默认上限 256 MB，可在设置页一键清理）
-- 默认歌曲下载目录：`%USERPROFILE%\Music\NewPlayer`（可在「设置 → 下载设置」自定义）
+- `%LOCALAPPDATA%\WxPlayer\settings.json`：应用与桌面歌词设置
+- `%LOCALAPPDATA%\WxPlayer\downloads.json`：下载历史记录
+- `%LOCALAPPDATA%\WxPlayer\Cache\`：专辑封面与歌词 LRU 磁盘缓存（默认上限 256 MB，可在设置页一键清理）
+- 默认歌曲下载目录：`%USERPROFILE%\Music\WxPlayer`（可在「设置 → 下载设置」自定义）
 
 ---
 

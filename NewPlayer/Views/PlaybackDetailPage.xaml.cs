@@ -92,6 +92,9 @@ public sealed partial class PlaybackDetailPage : UserControl
     {
         var st = AppServices.Settings.Settings;
         FluidBg.IsFluidEnabled = st.EnableFluidBackground;
+        LyricCanvas.HdrEnabled = st.EnableHdrLyrics;
+        LyricCanvas.HdrNits = st.HdrLyricNits;
+        LyricCanvas.UpdateDisplay();
         TransToggle.IsChecked = st.ShowTranslationInPlayer;
         RomaToggle.IsChecked = st.ShowRomajiInPlayer;
         if (LyricCanvas.ShowTranslation != st.ShowTranslationInPlayer ||
@@ -243,6 +246,17 @@ public sealed partial class PlaybackDetailPage : UserControl
     {
         _queueDirty = true;
         if (_visible && _panes.QueueVisible) ShowQueue();
+        else if (!_panes.QueueVisible || Parent is Grid { Visibility: Visibility.Collapsed })
+            DetailQueueList.ItemsSource = null;
+    }
+
+    internal void ReleaseStaleMedia()
+    {
+        if (_visible) return;
+        if (_queueDirty) DetailQueueList.ItemsSource = null;
+        if (!_coverDirty) return;
+        BigCoverImage.Source = null;
+        FluidBg.SetCoverImagePath(null);
     }
 
     private void ShowQueue()
@@ -280,6 +294,7 @@ public sealed partial class PlaybackDetailPage : UserControl
             RefreshCover();
             if (_panes.QueueVisible) ShowQueue();
         }
+        else if (Parent is Grid { Visibility: Visibility.Collapsed }) ReleaseStaleMedia();
         BigTitleText.Text = track?.Name ?? "未在播放";
         BigArtistText.Track = track;
         UpdateQuality();

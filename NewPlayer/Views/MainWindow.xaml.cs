@@ -535,6 +535,7 @@ public sealed partial class MainWindow : Window
         if (!Motion.Enabled)
         {
             ImmersiveOverlay.Visibility = Visibility.Collapsed;
+            _playerView?.ReleaseStaleMedia();
             return;
         }
         ElementCompositionPreview.SetIsTranslationEnabled(ImmersiveOverlay, true);
@@ -567,6 +568,7 @@ public sealed partial class MainWindow : Window
                 if (!_isImmersiveOpen && _immersiveAnimBatch == batch)
                 {
                     ImmersiveOverlay.Visibility = Visibility.Collapsed;
+                    _playerView?.ReleaseStaleMedia();
                     visual.Properties.InsertVector3("Translation", Vector3.Zero);
                     visual.Opacity = 1f;
                 }
@@ -724,6 +726,7 @@ public sealed partial class MainWindow : Window
     {
         _queueDirty = true;
         if (QueueBtn.Flyout.IsOpen) BindBarQueue();
+        else QueueListView.ItemsSource = null;
     }
 
     private void BindBarQueue()
