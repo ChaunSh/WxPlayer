@@ -430,6 +430,9 @@ public sealed partial class PlaybackDetailPage : UserControl
         App.MainWindowInstance?.ShowToast(msg, ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
     }
 
+    private void ShareCurrentTrack_Click(object sender, RoutedEventArgs e) =>
+        TrackRow.CopySongLink(AppServices.Playback.CurrentTrack);
+
     private void LyricsFontSizeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressSizeCombo || !IsLoaded) return;

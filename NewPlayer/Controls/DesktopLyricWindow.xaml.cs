@@ -525,9 +525,21 @@ public sealed partial class DesktopLyricWindow : WindowEx
 
     private void RebuildHdr()
     {
-        ReleaseHdr();
         if (_isExiting || !_display.Light.IsHdr || !HdrHost.IsLoaded ||
-            HdrHost.ActualWidth < 1 || HdrHost.ActualHeight < 1) return;
+            HdrHost.ActualWidth < 1 || HdrHost.ActualHeight < 1)
+        {
+            ReleaseHdr();
+            return;
+        }
+        float width = (float)HdrHost.ActualWidth;
+        float height = (float)HdrHost.ActualHeight;
+        float dpi = (float)(96 * HdrHost.XamlRoot.RasterizationScale);
+        if (_hdr is { } existing)
+        {
+            existing.UpdateLight(_display.Light);
+            existing.Resize(width, height, dpi);
+            return;
+        }
         try { _hdr = new DesktopHdrSurface(HdrHost, _display.Light); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { System.Diagnostics.Debug.WriteLine(ex); }
     }

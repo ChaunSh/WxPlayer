@@ -363,10 +363,17 @@ public sealed partial class MainWindow : Window
 
     }
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hWnd);
+
     public void RestoreMainWindow()
     {
         _appWindow?.Show();
+        if (_appWindow?.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+            presenter.Restore();
         Activate();
+        SetForegroundWindow(WindowNative.GetWindowHandle(this));
     }
 
     public void ExitApp()

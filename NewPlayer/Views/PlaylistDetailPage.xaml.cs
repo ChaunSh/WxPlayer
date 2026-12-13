@@ -22,7 +22,7 @@ public sealed partial class PlaylistDetailPage : Page
 
     private PlaylistSummary? _playlist;
     private ScrollViewer? _scroll;
-    private bool _sticky;
+    private bool _sticky, _descriptionExpanded;
     private readonly DispatcherTimer _filterTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
 
     public PlaylistDetailPage()
@@ -84,9 +84,10 @@ public sealed partial class PlaylistDetailPage : Page
         InfoPanel.HorizontalAlignment = stacked ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         var alignment = centered ? HorizontalAlignment.Center : HorizontalAlignment.Left;
         TitleText.HorizontalAlignment = CreatorButton.HorizontalAlignment = MetaText.HorizontalAlignment =
-            SharedPanel.HorizontalAlignment = AlbumArtists.HorizontalAlignment = Actions.HorizontalAlignment = alignment;
+            SharedPanel.HorizontalAlignment = AlbumArtists.HorizontalAlignment = Actions.HorizontalAlignment =
+            DescriptionToggleBtn.HorizontalAlignment = alignment;
         TitleText.TextAlignment = DescriptionText.TextAlignment = centered ? TextAlignment.Center : TextAlignment.Left;
-        DescriptionText.Margin = compact ? new Thickness(20, 10, 20, 10) : new Thickness(0);
+        DescriptionPanel.Margin = compact ? new Thickness(20, 10, 20, 10) : new Thickness(0);
         Actions.Margin = centered ? new Thickness(0, compact && !chart ? 10 : 0, width < 400 ? 40 : 0, 0) : new Thickness(0, 0, 42, 0);
         SortAndFilterPanel.Margin = compact && !backdrop ? new Thickness(6, 10, 6, 0) : new Thickness(0, 20, 0, -6);
         StickyHeader.Padding = compact ? new Thickness(16, 0, 12, 0) : new Thickness(48, 0, 32, 0);
@@ -237,6 +238,7 @@ public sealed partial class PlaylistDetailPage : Page
             }
             TitleText.Text = string.IsNullOrWhiteSpace(args.Title) ? "歌单详情" : args.Title;
             DescriptionText.Text = args.Subtitle;
+            ResetDescription();
             if (!string.IsNullOrWhiteSpace(args.CoverUrl))
                 CoverImage.Source = new BitmapImage(new Uri(ImageUrlHelper.Resize(args.CoverUrl, 600)));
             _ = LoadDetailAsync(args);
@@ -305,7 +307,7 @@ public sealed partial class PlaylistDetailPage : Page
                 }
             }
 
-            DescriptionText.Visibility = string.IsNullOrWhiteSpace(DescriptionText.Text) ? Visibility.Collapsed : Visibility.Visible;
+            ResetDescription();
             ApplySortAndFilter();
             RestorePosition();
         }
@@ -324,6 +326,33 @@ public sealed partial class PlaylistDetailPage : Page
                 LoadingRing.Visibility = Visibility.Collapsed;
             }
         }
+    }
+
+    private void ResetDescription()
+    {
+        _descriptionExpanded = false;
+        DescriptionText.MaxLines = 3;
+        DescriptionToggleBtn.Content = "展开";
+        UpdateDescriptionVisibility();
+    }
+
+    private void UpdateDescriptionVisibility()
+    {
+        bool hasText = !string.IsNullOrWhiteSpace(DescriptionText.Text);
+        DescriptionPanel.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+        DescriptionToggleBtn.Visibility = hasText && (_descriptionExpanded || DescriptionText.IsTextTrimmed)
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void DescriptionText_IsTextTrimmedChanged(TextBlock sender, IsTextTrimmedChangedEventArgs args) =>
+        UpdateDescriptionVisibility();
+
+    private void DescriptionToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _descriptionExpanded = !_descriptionExpanded;
+        DescriptionText.MaxLines = _descriptionExpanded ? 0 : 3;
+        DescriptionToggleBtn.Content = _descriptionExpanded ? "收起" : "展开";
+        UpdateDescriptionVisibility();
     }
 
     private void ApplySortAndFilter()

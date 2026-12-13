@@ -316,6 +316,7 @@ internal sealed class LyricHdrView : ILyricView
                 float alpha = opacity * Math.Clamp(edge, 0, 1);
                 row.Scale.Set(current ? ActiveScale : hovered ? 0.99f : 0.93f, now, 0.36, instant, 0);
                 row.Opacity.Set(alpha, now, 0.32, instant, 0.001f);
+                row.Luminance.Set(RowLuminance(row.Index, active), now, 0.32, instant, 0.005f);
                 row.Hovered = hovered;
                 row.Lit = current && alpha > 0;
             }
@@ -345,6 +346,20 @@ internal sealed class LyricHdrView : ILyricView
         CompositionTarget.Rendering -= OnRendering;
     }
 
+    private float RowLuminance(int index, int active)
+    {
+        if (active < 0) return _light.PaperWhite;
+        float boost = Math.Abs(index - active) switch
+        {
+            0 => 1.00f,
+            1 => 0.55f,
+            2 => 0.28f,
+            3 => 0.10f,
+            _ => 0f
+        };
+        return _light.PaperWhite + (_light.Highlight - _light.PaperWhite) * boost;
+    }
+
     private bool HasFluidMotion => _playing && _motion && _scaledCover is not null;
 
     private bool HasLyricMotion(double now)
@@ -352,7 +367,7 @@ internal sealed class LyricHdrView : ILyricView
         if (now < _started + _duration) return true;
         foreach (var row in _rows.Values)
         {
-            if (row.Opacity.IsAnimating(now) || row.Scale.IsAnimating(now)) return true;
+            if (row.Opacity.IsAnimating(now) || row.Scale.IsAnimating(now) || row.Luminance.IsAnimating(now)) return true;
             if (row.Lit && _playing && _motion && row.Bands is { Count: > 0 } bands)
             {
                 double ms = _positionMs + (now - _positionAt) * 1000;
@@ -416,12 +431,13 @@ internal sealed class LyricHdrView : ILyricView
                 {
                     float opacity = row.Opacity.Sample(now, ref animating);
                     float scale = row.Scale.Sample(now, ref animating);
+                    float level = row.Luminance.Sample(now, ref animating, _light.PaperWhite);
                     float top = row.Top + offset, half = row.Height * 0.5f;
                     float reach = half * scale + 8;
                     if (opacity < 0.004f || top + half + reach < 0 || top + half - reach > _height) continue;
                     ds.Transform = Matrix3x2.CreateScale(scale, new Vector2(0, half))
                                  * Matrix3x2.CreateTranslation(_lyricX + _inset, _lyricY + top);
-                    DrawRow(ds, row, opacity, ms, ref animating);
+                    DrawRow(ds, row, opacity, level, ms, ref animating);
                 }
                 ds.Transform = Matrix3x2.Identity;
             }
@@ -450,7 +466,7 @@ internal sealed class LyricHdrView : ILyricView
         ds.FillRectangle(full, _veilGradient!);
     }
 
-    private void DrawRow(CanvasDrawingSession ds, Row row, float opacity, double ms, ref bool animating)
+    private void DrawRow(CanvasDrawingSession ds, Row row, float opacity, float level, double ms, ref bool animating)
     {
         float white = _light.PaperWhite;
         if (row.Hovered)
@@ -460,9 +476,9 @@ internal sealed class LyricHdrView : ILyricView
         }
         if (row.Main is { } main)
         {
-            if (!row.Lit) Fill(ds, main, 0, white, opacity);
-            else if (_motion && row.Bands is { Count: > 0 } bands) Sweep(ds, main, bands, opacity, ms, ref animating);
-            else Fill(ds, main, 0, _light.Highlight, opacity);
+            if (!row.Lit) Fill(ds, main, 0, level, opacity);
+            else if (_motion && row.Bands is { Count: > 0 } bands) Sweep(ds, main, bands, opacity, level, ms, ref animating);
+            else Fill(ds, main, 0, level, opacity);
         }
         if (row.Translation is { } translation) Fill(ds, translation, row.TranslationY, white, opacity * TranslationAlpha);
         if (row.Romaji is { } romaji) Fill(ds, romaji, row.RomajiY, white, opacity * RomajiAlpha);
@@ -471,9 +487,9 @@ internal sealed class LyricHdrView : ILyricView
     // Sung glyphs at the highlight level, the rest at half opacity paper white, as in
     // the SDR sweep. Each band is one wrapped line of the cached row layout.
     private void Sweep(CanvasDrawingSession ds, CanvasCachedGeometry main, List<LyricSweep> bands,
-        float opacity, double ms, ref bool animating)
+        float opacity, float lit, double ms, ref bool animating)
     {
-        float white = _light.PaperWhite, lit = _light.Highlight, dim = opacity * 0.5f;
+        float white = _light.PaperWhite, dim = opacity * 0.5f;
         float covered = -Far;
         foreach (var band in bands)
         {
@@ -550,9 +566,9 @@ internal sealed class LyricHdrView : ILyricView
         public bool IsAnimating(double now) => _set && _duration > 0 && now < _start + _duration;
 
         // An unstyled row shows at rest, like a visual whose properties were never set.
-        public float Sample(double now, ref bool animating)
+        public float Sample(double now, ref bool animating, float fallback = 1)
         {
-            if (!_set) return 1;
+            if (!_set) return fallback;
             if (_duration <= 0 || now >= _start + _duration) return _to;
             animating = true;
             return Ease(_from, _to, (now - _start) / _duration);
@@ -578,7 +594,7 @@ internal sealed class LyricHdrView : ILyricView
         public float Top, Height, TranslationY, RomajiY;
         public CanvasCachedGeometry? Main, Translation, Romaji;
         public List<LyricSweep>? Bands;
-        public Tween Scale, Opacity;
+        public Tween Scale, Opacity, Luminance;
         public bool Hovered, Lit;
         public float Center => Top + Height * 0.5f;
         public float Bottom => Top + Height;

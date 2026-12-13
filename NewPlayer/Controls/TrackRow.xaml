@@ -64,6 +64,10 @@
                     Click="PlayNext_Click" ToolTipService.ToolTip="下一首播放" AutomationProperties.Name="下一首播放">
                 <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconPlayNext}" FontSize="16" />
             </Button>
+            <Button x:Name="Share" Width="32" Height="32" Padding="0" CornerRadius="5"
+                    Click="Share_Click" ToolTipService.ToolTip="分享歌曲链接" AutomationProperties.Name="分享歌曲链接">
+                <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconShare}" FontSize="16" />
+            </Button>
             <Button x:Name="More" Width="32" Height="32" Padding="0" CornerRadius="16"
                     Click="More_Click" ToolTipService.ToolTip="更多操作">
                 <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconMore}" FontSize="16" />

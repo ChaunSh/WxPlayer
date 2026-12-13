@@ -1,11 +1,14 @@
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using NewPlayer.Models;
 using NewPlayer.Services;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 
 namespace NewPlayer.Controls;
 
@@ -22,7 +25,7 @@ public sealed partial class TrackRow : UserControl
         {
             More.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             Download.Visibility = PlayNext.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-            ActionsColumn.Width = new GridLength(value ? 68 : 32);
+            ActionsColumn.Width = new GridLength(value ? 104 : 68);
         }
     }
 
@@ -101,7 +104,7 @@ public sealed partial class TrackRow : UserControl
         DispatcherQueue.TryEnqueue(() =>
         {
             _focused = XamlRoot is not null && FocusManager.GetFocusedElement(XamlRoot) is DependencyObject child &&
-                (child == Play || child == Like || child == More || child == Download || child == PlayNext);
+                (child == Play || child == Like || child == More || child == Download || child == PlayNext || child == Share);
             UpdateActions();
         });
     }
@@ -147,10 +150,10 @@ public sealed partial class TrackRow : UserControl
     private void Row_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         e.Handled = true;
-        ShowMenu();
+        ShowMenu(Root, e.GetPosition(Root));
     }
 
-    private void More_Click(object sender, RoutedEventArgs e) => ShowMenu();
+    private void More_Click(object sender, RoutedEventArgs e) => ShowMenu(More, null);
 
     private void PlayNext_Click(object sender, RoutedEventArgs e)
     {
@@ -166,7 +169,22 @@ public sealed partial class TrackRow : UserControl
         App.MainWindowInstance?.ShowToast(message, ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
     }
 
-    private void ShowMenu()
+    private void Share_Click(object sender, RoutedEventArgs e) => CopySongLink(Track);
+
+    internal static void CopySongLink(TrackItem? track)
+    {
+        if (track is null || string.IsNullOrWhiteSpace(track.Id))
+        {
+            App.MainWindowInstance?.ShowToast("当前歌曲暂无可分享链接。", InfoBarSeverity.Warning);
+            return;
+        }
+        var dp = new DataPackage();
+        dp.SetText($"https://music.163.com/#/song?id={track.Id}");
+        Clipboard.SetContent(dp);
+        App.MainWindowInstance?.ShowToast($"已复制《{track.Name}》链接到剪贴板。");
+    }
+
+    private void ShowMenu(FrameworkElement anchor, Point? position)
     {
         if (Track is null || _menuOpen) return;
         var menu = new MenuFlyout();
@@ -176,6 +194,17 @@ public sealed partial class TrackRow : UserControl
         var download = new MenuFlyoutItem { Text = "下载歌曲", Icon = new SymbolIcon(Symbol.Download) };
         download.Click += Download_Click;
         menu.Items.Add(download);
+        var share = new MenuFlyoutItem
+        {
+            Text = "分享歌曲链接",
+            Icon = new FontIcon
+            {
+                FontFamily = (FontFamily)Application.Current.Resources["FluentIcons"],
+                Glyph = (string)Application.Current.Resources["FluentFontIconShare"]
+            }
+        };
+        share.Click += Share_Click;
+        menu.Items.Add(share);
         var artists = (_compact ? CompactLinks : Artists).CreateMenu();
         var album = _compact ? null : Album.CreateMenu();
         if (artists.Items.Count + (album?.Items.Count ?? 0) > 0)
@@ -192,6 +221,9 @@ public sealed partial class TrackRow : UserControl
         menu.Closed += (_, _) => { _menuOpen = false; UpdateActions(); };
         _menuOpen = true;
         UpdateActions();
-        menu.ShowAt(Root);
+        if (position.HasValue)
+            menu.ShowAt(anchor, new FlyoutShowOptions { Position = position.Value });
+        else
+            menu.ShowAt(anchor);
     }
 }

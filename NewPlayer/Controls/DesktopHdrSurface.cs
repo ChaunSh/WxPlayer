@@ -9,16 +9,24 @@ internal sealed class DesktopHdrSurface : IDisposable
 {
     private readonly Grid _host;
     private readonly object _gate = new();
+    private readonly object _stateGate = new();
     private LyricSwapChain? _output;
-    public LyricLuminance Light { get; }
+    private LyricLuminance _light;
+    private (float Width, float Height, float Dpi)? _pendingResize;
+    private (float Width, float Height, float Dpi) _currentSize;
+    private volatile bool _closing;
 
     public DesktopHdrSurface(Grid host, LyricLuminance light)
     {
         _host = host;
-        Light = light;
+        _light = light;
+        float width = MathF.Max(1, (float)host.ActualWidth);
+        float height = MathF.Max(1, (float)host.ActualHeight);
+        float dpi = (float)(96 * host.XamlRoot.RasterizationScale);
+        _currentSize = (width, height, dpi);
         try
         {
-            _output = new((float)host.ActualWidth, (float)host.ActualHeight, (float)(96 * host.XamlRoot.RasterizationScale));
+            _output = new(width, height, dpi);
             _host.Children.Add(_output.Panel);
         }
         catch
@@ -28,25 +36,72 @@ internal sealed class DesktopHdrSurface : IDisposable
         }
     }
 
+    public void UpdateLight(LyricLuminance light)
+    {
+        lock (_stateGate) _light = light;
+    }
+
+    public void Resize(float width, float height, float dpi)
+    {
+        if (_closing || width < 1 || height < 1 || dpi <= 0) return;
+        LyricSwapChain? output;
+        lock (_stateGate)
+        {
+            if (MathF.Abs(_currentSize.Width - width) < 0.5f &&
+                MathF.Abs(_currentSize.Height - height) < 0.5f &&
+                MathF.Abs(_currentSize.Dpi - dpi) < 0.5f)
+            {
+                return;
+            }
+            _currentSize = (width, height, dpi);
+            _pendingResize = (width, height, dpi);
+            output = _output;
+        }
+        output?.ResizePanel(width, height);
+    }
+
     public bool Draw(Action<CanvasDrawingSession, LyricLuminance> draw)
     {
-        lock (_gate)
+        if (_closing) return false;
+        if (!Monitor.TryEnter(_gate)) return false;
+        try
         {
-            if (_output == null) return false;
-            using (var ds = _output.Begin()) draw(ds, Light);
-            _output.Present();
+            if (_closing || _output is not { } output) return false;
+            LyricLuminance light;
+            (float Width, float Height, float Dpi)? resize;
+            lock (_stateGate)
+            {
+                light = _light;
+                resize = _pendingResize;
+                _pendingResize = null;
+            }
+            if (resize is { } r)
+                output.ResizeBuffers(r.Width, r.Height, r.Dpi);
+            using (var ds = output.Begin()) draw(ds, light);
+            output.Present();
             return true;
+        }
+        finally
+        {
+            Monitor.Exit(_gate);
         }
     }
 
     public void Dispose()
     {
+        _closing = true;
+        LyricSwapChain? output;
         lock (_gate)
         {
-            if (_output is null) return;
-            _host.Children.Remove(_output.Panel);
-            _output.Dispose();
-            _output = null;
+            lock (_stateGate)
+            {
+                output = _output;
+                _output = null;
+                _pendingResize = null;
+            }
         }
+        if (output is null) return;
+        _host.Children.Remove(output.Panel);
+        output.Dispose();
     }
 }

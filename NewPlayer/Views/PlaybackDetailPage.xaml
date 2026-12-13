@@ -199,6 +199,11 @@
                                     <MenuFlyoutItem Text="下载当前歌曲" Click="DownloadCurrentTrack_Click">
                                         <MenuFlyoutItem.Icon><SymbolIcon Symbol="Download" /></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="分享歌曲链接" Click="ShareCurrentTrack_Click">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconShare}" />
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
                                     <MenuFlyoutItem Text="艺人与专辑" Click="ShowCredits_Click" />
                                 </MenuFlyout>
                             </Button.Flyout>

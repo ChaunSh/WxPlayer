@@ -74,9 +74,14 @@
                         </StackPanel>
                         <TextBlock x:Name="MetaText" Grid.Row="3" FontSize="16" FontWeight="Bold" CharacterSpacing="-20"
                                    TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock x:Name="DescriptionText" Grid.Row="4" FontSize="16" CharacterSpacing="-20"
-                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}" MaxLines="3"
-                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
+                        <StackPanel x:Name="DescriptionPanel" Grid.Row="4" Spacing="4" Visibility="Collapsed">
+                            <TextBlock x:Name="DescriptionText" FontSize="16" CharacterSpacing="-20"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}" MaxLines="3"
+                                       TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                       IsTextTrimmedChanged="DescriptionText_IsTextTrimmedChanged" />
+                            <HyperlinkButton x:Name="DescriptionToggleBtn" Content="展开" Padding="0,2"
+                                             FontSize="14" Visibility="Collapsed" Click="DescriptionToggleBtn_Click" />
+                        </StackPanel>
                         <StackPanel x:Name="Actions" Grid.Row="5" Orientation="Horizontal" Spacing="5" Margin="0,0,40,0">
                             <Button x:Name="PlayAllBtn" Click="PlayAllBtn_Click" Style="{StaticResource TealPillButtonStyle}">
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

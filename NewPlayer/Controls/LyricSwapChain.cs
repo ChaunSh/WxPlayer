@@ -9,6 +9,7 @@ namespace NewPlayer.Controls;
 internal sealed class LyricSwapChain : IDisposable
 {
     private readonly CanvasSwapChain _chain;
+    private bool _disposed;
     public CanvasSwapChainPanel Panel { get; }
 
     public LyricSwapChain(float width, float height, float dpi)
@@ -20,11 +21,26 @@ internal sealed class LyricSwapChain : IDisposable
         catch { _chain.Dispose(); throw; }
     }
 
+    public void ResizePanel(float width, float height)
+    {
+        if (_disposed) return;
+        Panel.Width = width;
+        Panel.Height = height;
+    }
+
+    public void ResizeBuffers(float width, float height, float dpi)
+    {
+        if (_disposed) return;
+        _chain.ResizeBuffers(width, height, dpi);
+    }
+
     public CanvasDrawingSession Begin() => _chain.CreateDrawingSession(default(Windows.UI.Color));
     public void Present() => _chain.Present(0);
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         Panel.SwapChain = null;
         Panel.RemoveFromVisualTree();
         _chain.Dispose();
