@@ -117,16 +117,39 @@
                             <StackPanel x:Name="HdrNitsRow" Spacing="6" Visibility="Collapsed">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
                                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="目标亮度（尼特）" FontSize="14" />
+                                        <TextBlock Text="歌词目标亮度（尼特）" FontSize="14" />
                                         <TextBlock Text="可设为 100 至 2000 尼特。实际亮度受系统白点和屏幕峰值限制。"
                                                    FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
                                     </StackPanel>
                                     <TextBlock x:Name="HdrNitsText" Grid.Column="1" Text="400 尼特" FontSize="13" FontWeight="SemiBold"
                                                VerticalAlignment="Center" HorizontalAlignment="Right" />
                                 </Grid>
-                                <Slider x:Name="HdrNitsSlider" Minimum="100" Maximum="2000" StepFrequency="25" TickFrequency="200"
+                                <Slider x:Name="HdrNitsSlider" Minimum="100" Maximum="2000" StepFrequency="25"
                                         Value="400" AutomationProperties.Name="HDR 歌词目标亮度（尼特）"
                                         ValueChanged="HdrNitsSlider_ValueChanged" />
+                            </StackPanel>
+                            <Grid x:Name="HdrSeekGlowRow" ColumnDefinitions="*,Auto" ColumnSpacing="20" Visibility="Collapsed">
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="沉浸页进度条 HDR 柔光" FontSize="14" />
+                                    <TextBlock Text="鼠标悬浮在播放页进度条上时呈现 HDR 柔光，落在已播放进度上时更亮"
+                                               FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="HdrSeekGlowToggle" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
+                                              Toggled="HdrSeekGlowToggle_Toggled" />
+                            </Grid>
+                            <StackPanel x:Name="HdrSeekGlowNitsRow" Spacing="6" Visibility="Collapsed">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="进度条光效目标亮度（尼特）" FontSize="14" />
+                                        <TextBlock Text="独立调节沉浸页进度条 HDR 柔光亮度（100 至 2000 尼特）"
+                                                   FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="HdrSeekGlowNitsText" Grid.Column="1" Text="600 尼特" FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="HdrSeekGlowNitsSlider" Minimum="100" Maximum="2000" StepFrequency="25"
+                                        Value="600" AutomationProperties.Name="进度条光效目标亮度（尼特）"
+                                        ValueChanged="HdrSeekGlowNitsSlider_ValueChanged" />
                             </StackPanel>
                             <Grid x:Name="HdrPreviewRow" Visibility="Collapsed" ColumnDefinitions="*,Auto" ColumnSpacing="16">
                                 <TextBlock x:Name="HdrStatus" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"
@@ -170,10 +193,67 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="全局快捷键" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="Ctrl+Alt+P 播停 · Ctrl+Alt+←/→ 切歌 · Ctrl+Alt+D 桌面歌词 · Ctrl+Alt+L 锁定" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="点击下方按键即可自定义全局快捷键（支持 Ctrl / Alt / Shift 组合，Esc 取消，Backspace 清除）" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch x:Name="SwGlobalHotkeys" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关" Toggled="GeneralToggle_Toggled" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button x:Name="ResetHotkeysBtn" Content="恢复默认" Click="ResetHotkeysBtn_Click" />
+                                    <ToggleSwitch x:Name="SwGlobalHotkeys" MinWidth="0" OnContent="开" OffContent="关" Toggled="GeneralToggle_Toggled" />
+                                </StackPanel>
                             </Grid>
+                            <StackPanel x:Name="HotkeysConfigPanel" Spacing="8" Padding="0,2,0,2">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <TextBlock Text="播放 / 暂停" FontSize="13.5" VerticalAlignment="Center" />
+                                    <Button x:Name="HkPlayPauseBtn" Grid.Column="1" MinWidth="148" Tag="PlayPause" Click="HotkeyCaptureBtn_Click" PreviewKeyDown="HotkeyCaptureBtn_PreviewKeyDown" LostFocus="HotkeyCaptureBtn_LostFocus" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <TextBlock Text="下一首" FontSize="13.5" VerticalAlignment="Center" />
+                                    <Button x:Name="HkNextBtn" Grid.Column="1" MinWidth="148" Tag="NextTrack" Click="HotkeyCaptureBtn_Click" PreviewKeyDown="HotkeyCaptureBtn_PreviewKeyDown" LostFocus="HotkeyCaptureBtn_LostFocus" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <TextBlock Text="上一首" FontSize="13.5" VerticalAlignment="Center" />
+                                    <Button x:Name="HkPrevBtn" Grid.Column="1" MinWidth="148" Tag="PrevTrack" Click="HotkeyCaptureBtn_Click" PreviewKeyDown="HotkeyCaptureBtn_PreviewKeyDown" LostFocus="HotkeyCaptureBtn_LostFocus" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <TextBlock Text="显示 / 隐藏桌面歌词" FontSize="13.5" VerticalAlignment="Center" />
+                                    <Button x:Name="HkToggleLyricBtn" Grid.Column="1" MinWidth="148" Tag="ToggleDesktopLyric" Click="HotkeyCaptureBtn_Click" PreviewKeyDown="HotkeyCaptureBtn_PreviewKeyDown" LostFocus="HotkeyCaptureBtn_LostFocus" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <TextBlock Text="锁定 / 解锁桌面歌词" FontSize="13.5" VerticalAlignment="Center" />
+                                    <Button x:Name="HkLockLyricBtn" Grid.Column="1" MinWidth="148" Tag="ToggleLockDesktopLyric" Click="HotkeyCaptureBtn_Click" PreviewKeyDown="HotkeyCaptureBtn_PreviewKeyDown" LostFocus="HotkeyCaptureBtn_LostFocus" />
+                                </Grid>
+                            </StackPanel>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <StackPanel Spacing="6">
+                                <Grid ColumnSpacing="20">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="任务栏播放状态徽章" FontSize="14" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="TaskbarBadgeStatusText" Text="正在检测稀疏包身份状态…" FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Button x:Name="RetrySparseBtn" Content="重新注册" Visibility="Collapsed" Click="RetrySparseBtn_Click" />
+                                        <ToggleSwitch x:Name="SwTaskbarBadge" MinWidth="0" OnContent="开" OffContent="关" Toggled="GeneralToggle_Toggled" />
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                            <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="应用内通知提示自动关闭时长（秒）" FontSize="14" FontWeight="SemiBold" />
+                                        <TextBlock Text="控制右下角通知气泡的倒计时关闭时间（1 至 10 秒，默认 3 秒）"
+                                                   FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="InfoBarDurationText" Grid.Column="1" Text="3 秒" FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="InfoBarDurationSlider" Minimum="1" Maximum="10" StepFrequency="1"
+                                        Value="3" AutomationProperties.Name="应用内提示条自动关闭时长（秒）"
+                                        ValueChanged="InfoBarDurationSlider_ValueChanged" />
+                            </StackPanel>
                             <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
                             <Grid ColumnSpacing="20">
                                 <Grid.ColumnDefinitions>
@@ -186,6 +266,20 @@
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="清理缓存" VerticalAlignment="Center" Click="ClearCacheBtn_Click" />
                             </Grid>
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="磁盘缓存上限" FontSize="14" />
+                                        <TextBlock Text="超过上限时自动按最近访问时间清理旧的封面、歌词与预加载缓存（64 MB 至 4 GB）"
+                                                   FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="DiskCacheLimitText" Grid.Column="1" Text="256 MB" FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="DiskCacheLimitSlider" Minimum="64" Maximum="4096" StepFrequency="64"
+                                        Value="256" AutomationProperties.Name="磁盘缓存上限（MB）"
+                                        ValueChanged="DiskCacheLimitSlider_ValueChanged" />
+                            </StackPanel>
                             <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
                             <Grid ColumnSpacing="20">
                                 <Grid.ColumnDefinitions>
@@ -257,7 +351,7 @@
                                     <TextBlock x:Name="AudioBufferText" Grid.Column="1" Text="3 秒" FontSize="13" FontWeight="SemiBold"
                                                VerticalAlignment="Center" HorizontalAlignment="Right" />
                                 </Grid>
-                                <Slider x:Name="AudioBufferSlider" Minimum="0" Maximum="10" StepFrequency="1" TickFrequency="1"
+                                <Slider x:Name="AudioBufferSlider" Minimum="0" Maximum="10" StepFrequency="1"
                                         Value="3" AutomationProperties.Name="播放缓冲时间（秒）"
                                         ValueChanged="AudioBufferSlider_ValueChanged" />
                             </StackPanel>
@@ -290,12 +384,26 @@
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
                                 <StackPanel Spacing="2" VerticalAlignment="Center">
                                     <TextBlock Text="音频响度均衡" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="自动平衡不同歌曲之间的音量响度差异（目标 -14 dBFS 并带峰值限幅防削波，与音频直通互斥）"
+                                    <TextBlock Text="自动平衡不同歌曲之间的音量响度差异并带峰值限幅防削波（与音频直通互斥）"
                                                FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <ToggleSwitch x:Name="SwLoudnessNorm" Grid.Column="1" MinWidth="0" OnContent="开" OffContent="关"
                                               Toggled="AudioProcessingToggle_Toggled" />
                             </Grid>
+                            <StackPanel x:Name="LoudnessTargetRow" Spacing="6" Visibility="Collapsed">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="响度均衡目标（dBFS）" FontSize="14" />
+                                        <TextBlock Text="自定义均衡后的目标响度电平（-24 至 -6 dBFS，推荐 -14 dBFS），实时生效"
+                                                   FontSize="12" Foreground="{ThemeResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="LoudnessTargetText" Grid.Column="1" Text="-14 dBFS" FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="LoudnessTargetSlider" Minimum="-24" Maximum="-6" StepFrequency="1"
+                                        Value="-14" AutomationProperties.Name="响度均衡目标（dBFS）"
+                                        ValueChanged="LoudnessTargetSlider_ValueChanged" />
+                            </StackPanel>
                             <Border Height="1" Background="{ThemeResource CardBorderBrush}" />
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
                                 <StackPanel Spacing="2" VerticalAlignment="Center">

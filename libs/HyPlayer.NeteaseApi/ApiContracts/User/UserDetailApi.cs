@@ -68,6 +68,8 @@ namespace HyPlayer.NeteaseApi.ApiContracts.User
         [JsonPropertyName("vipCode")] public int VipCode { get; set; }
         [JsonPropertyName("rights")] public bool Rights { get; set; }
         [JsonPropertyName("expireTime")] public long ExpireTime { get; set; }
+        [JsonPropertyName("iconUrl")] public string? IconUrl { get; set; }
+        [JsonPropertyName("dynamicIconUrl")] public string? DynamicIconUrl { get; set; }
     }
 
     public class UserDetailActualRequest : EApiActualRequestBase

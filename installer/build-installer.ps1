@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "1.2.8",
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "1.2.13",
     [string]$NugetSource = ""
 )
 
@@ -36,7 +36,12 @@ if (-not [string]::IsNullOrWhiteSpace($NugetSource)) {
 & dotnet @pubArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-Write-Host "[2/2] Compiling Inno Setup installer..."
+Write-Host "[2/3] Building Sparse MSIX package..."
+$sparseScript = Join-Path $PSScriptRoot "build-sparse-package.ps1"
+& $sparseScript -Version $Version -OutputDir $pubDir
+if ($LASTEXITCODE -ne 0) { throw "Sparse package build failed with exit code $LASTEXITCODE" }
+
+Write-Host "[3/3] Compiling Inno Setup installer..."
 foreach ($required in 'WxPlayer.exe','WxPlayer.dll','resources.pri','Assets\app.ico','Assets\app.png','coreclr.dll','Microsoft.ui.xaml.dll','Microsoft.Graphics.Canvas.dll') {
     if (!(Test-Path -LiteralPath (Join-Path $pubDir $required) -PathType Leaf)) { throw "Missing release file $required" }
 }

@@ -249,7 +249,15 @@ public sealed partial class TrackRow : UserControl
             return;
         }
         var menu = new MenuFlyout();
-        var next = new MenuFlyoutItem { Text = "下一首播放", Icon = new SymbolIcon(Symbol.Next) };
+        var next = new MenuFlyoutItem
+        {
+            Text = "下一首播放",
+            Icon = new FontIcon
+            {
+                FontFamily = (FontFamily)Application.Current.Resources["FluentIcons"],
+                Glyph = (string)Application.Current.Resources["FluentFontIconPlayNext"]
+            }
+        };
         next.Click += PlayNext_Click;
         menu.Items.Add(next);
         var download = new MenuFlyoutItem { Text = "下载歌曲", Icon = new SymbolIcon(Symbol.Download) };

@@ -1,6 +1,7 @@
 using HyPlayer.NeteaseApi.ApiContracts.User;
 using HyPlayer.NeteaseApi.Bases;
-using HyPlayer.NeteaseApi.Bases.EApiContractBases;
+using HyPlayer.NeteaseApi.Bases.ApiContractBases;
+using HyPlayer.NeteaseApi.Bases.WeApiContractBases;
 using System.Text.Json.Serialization;
 
 namespace HyPlayer.NeteaseApi.ApiContracts
@@ -8,24 +9,41 @@ namespace HyPlayer.NeteaseApi.ApiContracts
     public static partial class NeteaseApis
     {
         public static UserVipInfoApi UserVipInfoApi => new();
+        public static UserVipFrontInfoApi UserVipFrontInfoApi => new();
     }
 }
 
 namespace HyPlayer.NeteaseApi.ApiContracts.User
 {
-    public class UserVipInfoApi : EApiContractBase<UserVipInfoRequest, UserVipInfoResponse, ErrorResultBase,
+    public class UserVipInfoApi : WeApiContractBase<UserVipInfoRequest, UserVipInfoResponse, ErrorResultBase,
         UserVipInfoActualRequest>
     {
-        public override string IdentifyRoute => "/vip/info";
-        public override string Url { get; protected set; } = "https://interface.music.163.com/eapi/music-vipmembership/client/vip/info";
-        public override string ApiPath { get; protected set; } = "/api/music-vipmembership/client/vip/info";
+        public override string IdentifyRoute => "/vip/info/v2";
+        public override string Url { get; protected set; } = "https://music.163.com/weapi/music-vipmembership/client/vip/info";
         public override HttpMethod Method => HttpMethod.Post;
 
         public override Task MapRequest(ApiHandlerOption option)
         {
             ActualRequest = new UserVipInfoActualRequest
             {
-                UserId = Request?.UserId
+                Uid = Request?.UserId
+            };
+            return Task.CompletedTask;
+        }
+    }
+
+    public class UserVipFrontInfoApi : WeApiContractBase<UserVipInfoRequest, UserVipInfoResponse, ErrorResultBase,
+        UserVipInfoActualRequest>
+    {
+        public override string IdentifyRoute => "/vip/info";
+        public override string Url { get; protected set; } = "https://music.163.com/weapi/music-vipmembership/front/vip/info";
+        public override HttpMethod Method => HttpMethod.Post;
+
+        public override Task MapRequest(ApiHandlerOption option)
+        {
+            ActualRequest = new UserVipInfoActualRequest
+            {
+                Uid = Request?.UserId
             };
             return Task.CompletedTask;
         }
@@ -36,11 +54,11 @@ namespace HyPlayer.NeteaseApi.ApiContracts.User
         public string? UserId { get; set; }
     }
 
-    public class UserVipInfoActualRequest : EApiActualRequestBase
+    public class UserVipInfoActualRequest : WeApiActualRequestBase
     {
-        [JsonPropertyName("userId")]
+        [JsonPropertyName("uid")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserId { get; set; }
+        public string? Uid { get; set; }
     }
 
     public class UserVipInfoResponse : CodedResponseBase

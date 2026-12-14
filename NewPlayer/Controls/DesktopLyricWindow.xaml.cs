@@ -99,6 +99,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private DateTimeOffset _lastPowerCheck = DateTimeOffset.MinValue;
 
     // Owned STRICTLY by the Win2D Draw thread (never touched or disposed from UI thread while active)
+    private CanvasDevice? _geomDevice;
     private CachedLineGeometry? _mainGeom;
     private CachedLineGeometry? _secondaryGeom;
     private CachedLineGeometry? _removingGeom;
@@ -332,8 +333,13 @@ public sealed partial class DesktopLyricWindow : WindowEx
         {
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (!_isExiting && _display.Light.IsHdr) RebuildHdr();
-                if (!_isExiting && _settings.Settings.DesktopLyric.AutoResetWindowPos && IsWindowOutsideScreen())
+                if (_isExiting) return;
+                if (_settings.Settings.EnableHdrLyrics)
+                {
+                    _display.Refresh();
+                    RebuildHdr();
+                }
+                if (_settings.Settings.DesktopLyric.AutoResetWindowPos && IsWindowOutsideScreen())
                     ResetWindowPosition();
             });
         }
@@ -622,7 +628,14 @@ public sealed partial class DesktopLyricWindow : WindowEx
         }
     }
 
-    private void OnHdrSettings() => DispatcherQueue.TryEnqueue(() => SetHdrVisible(_hdrVisible));
+    private void OnHdrSettings() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_isExiting) return;
+        bool vis = _settings.Settings.DesktopLyric.Enabled && !_hiddenByPause && !_hiddenByFullscreen && XamlWindow.Visible;
+        SetHdrVisible(vis);
+        _display.Refresh();
+        RebuildHdr();
+    });
 
     private void SetHdrVisible(bool visible)
     {
@@ -636,7 +649,11 @@ public sealed partial class DesktopLyricWindow : WindowEx
     {
         var previous = _hdr;
         _hdr = null;
-        previous?.Dispose();
+        if (previous is not null)
+        {
+            _isStyleDirty = true;
+            previous.Dispose();
+        }
     }
 
     private void RebuildHdr()
@@ -656,7 +673,11 @@ public sealed partial class DesktopLyricWindow : WindowEx
             existing.Resize(width, height, dpi);
             return;
         }
-        try { _hdr = new DesktopHdrSurface(HdrHost, _display.Light); }
+        try
+        {
+            _hdr = new DesktopHdrSurface(HdrHost, _display.Light);
+            _isStyleDirty = true;
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException) { System.Diagnostics.Debug.WriteLine(ex); }
     }
 
@@ -710,11 +731,32 @@ public sealed partial class DesktopLyricWindow : WindowEx
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
+                ResetDrawThreadGeometries();
                 DispatcherQueue.TryEnqueue(() => { if (_hdr == hdr) ReleaseHdr(); });
                 _isStyleDirty = true;
             }
         }
-        DrawLyrics(args.DrawingSession, default);
+        try
+        {
+            DrawLyrics(args.DrawingSession, default);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            ResetDrawThreadGeometries();
+            _isStyleDirty = true;
+        }
+    }
+
+    private void ResetDrawThreadGeometries()
+    {
+        try { _mainGeom?.Dispose(); } catch { }
+        try { _secondaryGeom?.Dispose(); } catch { }
+        try { _removingGeom?.Dispose(); } catch { }
+        _mainGeom = null;
+        _secondaryGeom = null;
+        _removingGeom = null;
+        _geomDevice = null;
     }
 
     private float _frameWidth, _frameHeight;
@@ -723,6 +765,12 @@ public sealed partial class DesktopLyricWindow : WindowEx
     {
         float totalW = _frameWidth, totalH = _frameHeight;
         if (totalW <= 24 || totalH <= 24) return;
+
+        if (!ReferenceEquals(_geomDevice, ds.Device))
+        {
+            ResetDrawThreadGeometries();
+            _geomDevice = ds.Device;
+        }
 
         var cfg = _settings.Settings.DesktopLyric;
         bool lowFps = cfg.LowPowerMode == "On" || (cfg.LowPowerMode == "Auto" && _isOnBattery);

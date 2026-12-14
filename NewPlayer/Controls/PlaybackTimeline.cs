@@ -77,6 +77,13 @@ internal sealed class PlaybackTimeline
         _rail = new ImmersiveRail(surface, _slider, () => _dragging = true, Commit, Reset);
     }
 
+    public void AttachRailHdrGlow(FrameworkElement coordHost, Func<bool> hdrActiveProvider, Action<bool, Windows.Foundation.Rect, float, float, bool> callback) =>
+        _rail?.AttachHdrGlow(coordHost, hdrActiveProvider, callback);
+
+    public void RefreshRailGlow() => _rail?.RefreshGlow();
+
+    public void ReleaseRail() => _rail?.Dispose();
+
     private void Commit()
     {
         if (!_dragging) return;

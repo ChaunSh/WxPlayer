@@ -27,6 +27,13 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Song
 
         public override HttpMethod Method => HttpMethod.Post;
 
+        public override Dictionary<string, string> Cookies => new()
+        {
+            { "os", "android" },
+            { "appver", "8.10.10" },
+            { "versioncode", "140" }
+        };
+
         public override Task MapRequest(ApiHandlerOption option)
         {
             if (Request is null) return Task.CompletedTask;
@@ -73,6 +80,7 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Song
             [JsonPropertyName("type")] public string? Type { get; set; }
             [JsonPropertyName("level")] public string? Level { get; set; }
             [JsonPropertyName("encodeType")] public string? EncodeType { get; set; }
+            [JsonPropertyName("immerseType")] public string? ImmerseType { get; set; }
             [JsonPropertyName("time")] public long Time { get; set; }
             [JsonPropertyName("freeTrialInfo")] public FreeTrialInfoData? FreeTrialInfo { get; set; }
             [JsonPropertyName("gain")] public float? Gain { get; set; }

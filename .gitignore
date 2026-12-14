@@ -24,3 +24,6 @@ Release*/
 
 # Local reverse-engineering / archive workspace
 Archive_Revived/
+
+# Local self-signed Sparse MSIX signing certificates
+installer/SparsePackage/cert/

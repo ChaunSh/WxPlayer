@@ -296,12 +296,29 @@ public sealed class DownloadService
                 return (false, failMsg);
             }
 
-            var resolvedQualityName = AudioQualityHelper.ToChineseName(actualLevel ?? desiredQuality);
+            var desiredQualityName = AudioQualityHelper.ToChineseName(desiredQuality);
+            var resolvedQualityName = string.IsNullOrWhiteSpace(actualLevel)
+                ? "未知音质"
+                : AudioQualityHelper.ToChineseName(actualLevel);
+            bool downgraded = isTrial ||
+                              (!string.IsNullOrWhiteSpace(actualLevel) &&
+                               !string.Equals(actualLevel, desiredQuality, StringComparison.OrdinalIgnoreCase));
+            string? downgradeNote = !downgraded
+                ? null
+                : isTrial
+                    ? $"已降级：仅试听片段（目标 {desiredQualityName}）"
+                    : $"已降级：{desiredQualityName} → {resolvedQualityName}";
+
             var ext = ExtractExtensionFromUrl(url, actualLevel ?? desiredQuality);
             var targetFileName = $"{baseName}.{ext}";
             var targetPath = Path.Combine(dir, targetFileName);
 
-            RunOnUi(() => item.QualityLabel = isTrial ? $"{resolvedQualityName} (试听)" : resolvedQualityName);
+            RunOnUi(() =>
+            {
+                item.QualityLabel = isTrial
+                    ? $"{resolvedQualityName} (试听)"
+                    : downgraded ? $"{resolvedQualityName} (已降级)" : resolvedQualityName;
+            });
 
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
@@ -464,8 +481,12 @@ public sealed class DownloadService
                 : tagWritten
                     ? (coverEmbedded ? "下载完成（已写入标签与封面）" : "下载完成（已写入标签，无可用封面）")
                     : $"下载完成（标签跳过：{(string.IsNullOrWhiteSpace(tagError) ? "不支持格式" : tagError)}）";
+            if (!string.IsNullOrWhiteSpace(downgradeNote))
+                completedDetail = $"{completedDetail} · {downgradeNote}";
 
-            var okMsg = $"已下载《{targetFileName}》（{item.QualityLabel}）";
+            var okMsg = !string.IsNullOrWhiteSpace(downgradeNote)
+                ? $"已下载《{targetFileName}》（实际：{resolvedQualityName}，{downgradeNote}）"
+                : $"已下载《{targetFileName}》（{item.QualityLabel}）";
             RunOnUi(() =>
             {
                 item.FilePath = targetPath;

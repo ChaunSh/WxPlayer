@@ -30,7 +30,9 @@ public sealed partial class MainWindow : Window
     private bool _fullscreenChrome;
     private PlaybackDetailPage? _playerView;
     private readonly PlaybackTimeline _timeline;
-    private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly System.Diagnostics.Stopwatch _toastStopwatch = new();
+    private double _toastDurationMs = 3000.0;
     private bool _queueDirty = true;
     private bool _windowVisible = true;
     private bool _isRealExit;
@@ -58,7 +60,7 @@ public sealed partial class MainWindow : Window
         _timeline.AttachBar(PlaybackControlBar, StaticProgressBar);
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _progressTimer.Tick += (_, _) => UpdateProgress();
-        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); StatusInfoBar.IsOpen = false; };
+        _toastTimer.Tick += (_, _) => UpdateToastCountdown();
         ConfigureAppWindow();
         RootLayout.ActualThemeChanged += (_, _) => ApplyThemeFromSettings();
         VisibilityChanged += (_, args) => SetWindowVisible(args.Visible);
@@ -297,6 +299,7 @@ public sealed partial class MainWindow : Window
         var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
         if (File.Exists(icoPath))
             _appWindow.SetIcon(icoPath);
+        SparsePackageService.ApplyWindowShellProperties(hwnd, icoPath);
 
         _appWindow.Closing += (_, args) =>
         {
@@ -316,7 +319,9 @@ public sealed partial class MainWindow : Window
         AppServices.Tray.ToggleDesktopLyricRequested += () => DispatcherQueue.TryEnqueue(ToggleDesktopLyric);
         AppServices.Tray.ToggleLockDesktopLyricRequested += () => DispatcherQueue.TryEnqueue(ToggleLockDesktopLyric);
         AppServices.Tray.ExitRequested += () => DispatcherQueue.TryEnqueue(ExitApp);
-        AppServices.Tray.Attach(hwnd, icoPath, AppServices.Settings.Settings.EnableGlobalHotkeys);
+        AppServices.Tray.Attach(hwnd, icoPath, AppServices.Settings.Settings.EnableGlobalHotkeys, AppServices.Settings.Settings.Hotkeys);
+        AppServices.Badge.IsEnabled = AppServices.Settings.Settings.EnableTaskbarBadge;
+        _ = SparsePackageService.EnsureRegisteredAsync();
     }
 
     private void WireServices()
@@ -331,6 +336,7 @@ public sealed partial class MainWindow : Window
 
         AppServices.Playback.CurrentTrackChanged += track => DispatcherQueue.TryEnqueue(() => OnCurrentTrackChanged(track));
         AppServices.Playback.PlaybackStateChanged += playing => DispatcherQueue.TryEnqueue(() => UpdatePlayPauseGlyph(playing));
+        AppServices.Playback.BufferingStateChanged += _ => DispatcherQueue.TryEnqueue(UpdateAppBadge);
         AppServices.Playback.CoverReady += _ => DispatcherQueue.TryEnqueue(() => ApplyCoverToBar(AppServices.Playback.CurrentCoverLocalPath));
         AppServices.Playback.QualityChanged += () => DispatcherQueue.TryEnqueue(UpdateQuality);
         AppServices.Playback.SeekCompleted += () => DispatcherQueue.TryEnqueue(SyncProgress);
@@ -351,7 +357,9 @@ public sealed partial class MainWindow : Window
         AppServices.Settings.SettingsChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
             ApplyThemeFromSettings();
-            AppServices.Tray.SetGlobalHotkeysEnabled(AppServices.Settings.Settings.EnableGlobalHotkeys);
+            AppServices.Tray.ApplyHotkeys(AppServices.Settings.Settings.EnableGlobalHotkeys, AppServices.Settings.Settings.Hotkeys);
+            AppServices.Badge.IsEnabled = AppServices.Settings.Settings.EnableTaskbarBadge;
+            UpdateAppBadge();
         });
         AppServices.Settings.DesktopLyricSettingsChanged += () => DispatcherQueue.TryEnqueue(SyncDesktopLyricWindow);
 
@@ -383,6 +391,7 @@ public sealed partial class MainWindow : Window
     {
         Shutdown();
         Close();
+        Application.Current.Exit();
     }
 
     private void Shutdown()
@@ -398,23 +407,117 @@ public sealed partial class MainWindow : Window
         _desktopLyricWindow?.DestroyForAppExit();
         _desktopLyricWindow = null;
         AppServices.Tray.Dispose();
+        AppServices.Badge.Dispose();
         AppServices.Uploads.Stop();
         AppServices.Playback.Dispose();
+        SparsePackageService.RunDeferredUpgradeOnExit();
     }
 
-    public void ShowToast(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
+    public void ShowToast(string message, InfoBarSeverity severity = InfoBarSeverity.Informational, bool autoClose = true, string? title = null)
     {
-        StatusInfoBar.Severity = severity;
-        StatusInfoBar.Message = message;
-        StatusInfoBar.IsOpen = true;
+        if (_isRealExit) return;
+        var (tipTitle, tipSubtitle) = ResolveToastTitleAndSubtitle(message, severity, title);
+        var (glyph, accentBrush) = ResolveToastVisual(severity);
+
+        StatusTeachingTip.Title = tipTitle;
+        StatusTeachingTip.Subtitle = tipSubtitle;
+        StatusTeachingTip.IconSource = new FontIconSource
+        {
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            Glyph = glyph,
+            Foreground = accentBrush
+        };
+        StatusTipProgress.Background = accentBrush;
+        StatusTeachingTip.IsOpen = true;
+
+        if (!autoClose)
+        {
+            _toastTimer.Stop();
+            _toastStopwatch.Stop();
+            StatusTipProgress.Visibility = Visibility.Collapsed;
+            return;
+        }
+        int sec = Math.Clamp(AppServices.Settings.Settings.InfoBarDurationSeconds, 1, 10);
+        _toastDurationMs = sec * 1000.0;
+        StatusTipProgress.Visibility = Visibility.Visible;
+        StatusTipProgressScale.ScaleX = 1.0;
+        _toastStopwatch.Restart();
+        _toastTimer.Start();
+    }
+
+    private static (string Title, string Subtitle) ResolveToastTitleAndSubtitle(
+        string message, InfoBarSeverity severity, string? explicitTitle)
+    {
+        string text = message?.Trim() ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(explicitTitle))
+            return (explicitTitle.Trim(), text);
+
+        int colonIdx = text.IndexOf('：');
+        if (colonIdx > 0 && colonIdx <= 14 && colonIdx < text.Length - 1)
+        {
+            string head = text[..colonIdx].Trim();
+            string body = text[(colonIdx + 1)..].Trim();
+            if (head.Length > 0 && body.Length > 0 && !head.AsSpan().ContainsAny("。！？，；"))
+                return (head, body);
+        }
+
+        if (text.Contains(" · ", StringComparison.Ordinal))
+            return ("音质切换提示", text);
+
+        string defaultTitle = severity switch
+        {
+            InfoBarSeverity.Success => "操作成功",
+            InfoBarSeverity.Warning => "提示",
+            InfoBarSeverity.Error => "发生错误",
+            _ => "通知"
+        };
+        return (defaultTitle, text);
+    }
+
+    private static (string Glyph, Brush Brush) ResolveToastVisual(InfoBarSeverity severity) => severity switch
+    {
+        InfoBarSeverity.Success => ("\uE73E", new SolidColorBrush(ColorHelper.FromArgb(255, 46, 189, 110))),
+        InfoBarSeverity.Warning => ("\uE7BA", new SolidColorBrush(ColorHelper.FromArgb(255, 230, 162, 60))),
+        InfoBarSeverity.Error => ("\uEA39", new SolidColorBrush(ColorHelper.FromArgb(255, 229, 72, 77))),
+        _ => ("\uE946", Application.Current.Resources["AccentFillColorDefaultBrush"] as Brush
+                        ?? new SolidColorBrush(ColorHelper.FromArgb(255, 77, 182, 172)))
+    };
+
+    public void ShowUnhandledException(string? message, Exception? ex)
+    {
+        if (_isRealExit) return;
+        string detail = !string.IsNullOrWhiteSpace(ex?.Message)
+            ? $"{ex.GetType().Name}: {ex.Message}"
+            : (!string.IsNullOrWhiteSpace(message) ? message : "发生未捕获的未知异常");
+        void Show() => ShowToast(detail, InfoBarSeverity.Error, autoClose: false, title: "未捕获异常");
+        if (DispatcherQueue.HasThreadAccess) Show();
+        else DispatcherQueue.TryEnqueue(Show);
+    }
+
+    private void UpdateToastCountdown()
+    {
+        double elapsed = _toastStopwatch.Elapsed.TotalMilliseconds;
+        double remaining = Math.Clamp(1.0 - elapsed / Math.Max(1.0, _toastDurationMs), 0.0, 1.0);
+        StatusTipProgressScale.ScaleX = remaining;
+        if (remaining <= 0.0)
+        {
+            _toastTimer.Stop();
+            _toastStopwatch.Stop();
+            StatusTeachingTip.IsOpen = false;
+        }
+    }
+
+    private void StatusTeachingTip_Closed(TeachingTip sender, TeachingTipClosedEventArgs args)
+    {
         _toastTimer.Stop();
-        if (severity != InfoBarSeverity.Error) _toastTimer.Start();
+        _toastStopwatch.Stop();
     }
 
     private void ReturnToContent()
     {
         if (_isImmersiveOpen) HideImmersiveOverlay();
         if (QueueBtn.Flyout.IsOpen) QueueBtn.Flyout.Hide();
+        if (QualityTeachingTip.IsOpen) QualityTeachingTip.IsOpen = false;
     }
 
     public void NavigateToDetail(DetailNavigationArgs args)
@@ -532,6 +635,7 @@ public sealed partial class MainWindow : Window
     private void ShowImmersiveOverlay()
     {
         if (_isImmersiveOpen) return;
+        if (QualityTeachingTip.IsOpen) QualityTeachingTip.IsOpen = false;
         EnsurePlayer();
         _isImmersiveOpen = true;
         (ContentFrame.Content as BrowsePage)?.UpdateRotation();
@@ -728,7 +832,24 @@ public sealed partial class MainWindow : Window
         if (BarPlayPauseIcon.Glyph != glyph && !_isImmersiveOpen && _windowVisible)
             Motion.Scale(BarPlayPauseIcon, 1, 260, 0.72f);
         BarPlayPauseIcon.Glyph = glyph;
+        UpdateAppBadge();
         SyncProgress();
+    }
+
+    private void UpdateAppBadge()
+    {
+        if (_isRealExit) return;
+        var pb = AppServices.Playback;
+        AppBadgePlaybackState state;
+        if (pb.CurrentTrack is null)
+            state = AppBadgePlaybackState.None;
+        else if (pb.IsBuffering)
+            state = AppBadgePlaybackState.Buffering;
+        else if (pb.IsPlaying)
+            state = AppBadgePlaybackState.Playing;
+        else
+            state = AppBadgePlaybackState.Paused;
+        AppServices.Badge.UpdateState(state);
     }
 
     private void UpdateVolumeGlyph(double val)
@@ -741,9 +862,11 @@ public sealed partial class MainWindow : Window
 
     private void OnCurrentTrackChanged(TrackItem? track)
     {
+        if (QualityTeachingTip.IsOpen) QualityTeachingTip.IsOpen = false;
         _timeline.Reset();
         BarTitleText.Text = track?.Name ?? "未在播放";
         BarArtistText.Track = BarAlbumText.Track = track;
+        UpdateAppBadge();
         ApplyCoverToBar(AppServices.Playback.CurrentCoverLocalPath);
         UpdateQuality();
         RefreshLikeIcon();
@@ -773,57 +896,125 @@ public sealed partial class MainWindow : Window
 
     private async void QualityBadgeBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (QualityTeachingTip.IsOpen)
+        {
+            QualityTeachingTip.IsOpen = false;
+            return;
+        }
+
         var track = AppServices.Playback.CurrentTrack;
         if (track is null) return;
 
         QualityBadgeBtn.IsEnabled = false;
-        (HashSet<string> existingLevels, string maxPlay) avail;
-        string vipLabel;
+        SongQualityReport report;
         try
         {
-            var availTask = AppServices.Netease.GetSongQualityAvailabilityAsync(track.Id);
-            var vipTask = AppServices.Netease.EnsureCurrentUserVipLabelAsync();
-            await Task.WhenAll(availTask, vipTask);
-            avail = availTask.Result;
-            vipLabel = vipTask.Result;
+            report = await AppServices.Netease.GetSongQualityReportAsync(track.Id, track.DurationMs);
         }
         finally
         {
             QualityBadgeBtn.IsEnabled = true;
         }
 
-        int playRank = string.Equals(avail.maxPlay, "none", StringComparison.OrdinalIgnoreCase)
-            ? -1
-            : QualityRank(avail.maxPlay);
-        if (playRank >= 0)
-        {
-            if (string.Equals(vipLabel, "SVIP", StringComparison.OrdinalIgnoreCase))
-                playRank = QualityTiers.Length - 1;
-            else if (string.Equals(vipLabel, "VIP", StringComparison.OrdinalIgnoreCase))
-                playRank = Math.Max(playRank, QualityRank("jyeffect"));
-        }
-        string currentPreferred = AppServices.Settings.Settings.PreferredQuality;
+        if (track != AppServices.Playback.CurrentTrack) return;
+        string? actualLevel = AppServices.Playback.CurrentActualLevel;
 
-        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top };
+        QualityTeachingTip.Subtitle = !string.IsNullOrWhiteSpace(actualLevel)
+            ? $"当前播放：{AudioQualityHelper.ToChineseName(actualLevel)}"
+            : "选择此歌曲的播放音质";
+        QualityTeachingTipList.Children.Clear();
+
         for (int i = 0; i < QualityTiers.Length; i++)
         {
             var (tag, name) = QualityTiers[i];
-            if (!avail.existingLevels.Contains(tag)) continue;
-            bool playable = track.IsCloudTrack || i <= playRank;
-            var item = new ToggleMenuFlyoutItem
+            // Omit tiers that do not exist for this song (unless currently playing).
+            if (!report.CatalogLevels.Contains(tag) && !string.Equals(actualLevel, tag, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool isCurrent = string.Equals(actualLevel, tag, StringComparison.OrdinalIgnoreCase);
+            report.TierResults.TryGetValue(tag, out var probe);
+            bool showResult = !track.IsCloudTrack && !isCurrent && probe is not null &&
+                              probe.State != QualityState.Matched;
+            bool trialOnly = showResult && probe?.State == QualityState.Trial;
+            bool playable = !trialOnly;
+
+            var rowGrid = new Grid { ColumnSpacing = 8 };
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var checkIcon = new FontIcon
             {
-                Text = playable ? name : $"{name}（需会员/无权限）",
-                IsEnabled = playable,
-                IsChecked = playable && string.Equals(currentPreferred, tag, StringComparison.OrdinalIgnoreCase)
+                Glyph = "\uE73E",
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = isCurrent ? Visibility.Visible : Visibility.Collapsed
             };
+            Grid.SetColumn(checkIcon, 0);
+            rowGrid.Children.Add(checkIcon);
+
+            var nameText = new TextBlock
+            {
+                Text = name,
+                FontSize = 13.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(nameText, 1);
+            rowGrid.Children.Add(nameText);
+
+            string? tip = null;
+            if (showResult && probe is not null)
+            {
+                string badgeLabel = probe.Description;
+                if (!trialOnly && !probe.CanSwitch) badgeLabel += " · 重试";
+                tip = trialOnly ? "本次仅返回试听片段" : "单独请求该音质，匹配后才切换播放";
+                var lockedBadge = new Border
+                {
+                    CornerRadius = new CornerRadius(4),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(180, 212, 175, 55)),
+                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 212, 175, 55)),
+                    Padding = new Thickness(6, 1, 6, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = badgeLabel,
+                        FontSize = 10.5,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(230, 229, 193, 88))
+                    }
+                };
+                Grid.SetColumn(lockedBadge, 2);
+                rowGrid.Children.Add(lockedBadge);
+            }
+
+            string chosenTag = tag;
+            var btn = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(8, 6, 8, 6),
+                IsEnabled = playable,
+                Opacity = playable ? 1.0 : 0.52,
+                Content = rowGrid
+            };
+            if (!string.IsNullOrEmpty(tip))
+                ToolTipService.SetToolTip(btn, tip);
             if (playable)
             {
-                string chosenTag = tag;
-                item.Click += (_, _) => _ = AppServices.Playback.ReloadCurrentWithQualityAsync(chosenTag);
+                btn.Click += (_, _) =>
+                {
+                    QualityTeachingTip.IsOpen = false;
+                    if (track != AppServices.Playback.CurrentTrack) return;
+                    _ = AppServices.Playback.ReloadCurrentWithQualityAsync(chosenTag);
+                };
             }
-            menu.Items.Add(item);
+            QualityTeachingTipList.Children.Add(btn);
         }
-        menu.ShowAt(QualityBadgeBtn);
+
+        QualityTeachingTip.IsOpen = true;
     }
 
     private void UpdateQuality()

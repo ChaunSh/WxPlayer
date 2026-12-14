@@ -6,21 +6,30 @@ namespace NewPlayer.Services;
 /// </summary>
 public sealed class LoudnessNormalizer
 {
-    private const float TargetRmsDb = -14.0f;
+    public const float DefaultTargetRmsDb = -14.0f;
+    public const float MinTargetRmsDb = -24.0f;
+    public const float MaxTargetRmsDb = -6.0f;
     private const float GateRmsDb = -55.0f;
     private const float MinGainDb = -12.0f;
     private const float MaxGainDb = 10.0f;
     private const float LimiterKnee = 0.92f;
     private const float LimiterCeiling = 0.985f;
 
+    private volatile float _targetRmsDb = DefaultTargetRmsDb;
     private float _smoothedRms = 0.1995f; // -14 dBFS
     private float _currentGain = 1.0f;
+
+    public float TargetRmsDb
+    {
+        get => _targetRmsDb;
+        set => _targetRmsDb = Math.Clamp(value, MinTargetRmsDb, MaxTargetRmsDb);
+    }
 
     public float CurrentGain => _currentGain;
 
     public void Reset()
     {
-        _smoothedRms = 0.1995f;
+        _smoothedRms = MathF.Pow(10f, _targetRmsDb / 20f);
         _currentGain = 1.0f;
     }
 
@@ -50,6 +59,7 @@ public sealed class LoudnessNormalizer
         float frames = interleavedSamples.Length / (float)Math.Max(1, channels);
         float dt = frames / Math.Max(8000, sampleRate);
 
+        float targetDb = _targetRmsDb;
         float targetGain = _currentGain;
         if (blockDb > GateRmsDb)
         {
@@ -57,8 +67,8 @@ public sealed class LoudnessNormalizer
             float rmsAlpha = 1f - MathF.Exp(-dt / rmsTau);
             _smoothedRms += (blockRms - _smoothedRms) * rmsAlpha;
 
-            float smoothedDb = _smoothedRms > 1e-6f ? 20f * MathF.Log10(_smoothedRms) : TargetRmsDb;
-            float desiredDb = Math.Clamp(TargetRmsDb - smoothedDb, MinGainDb, MaxGainDb);
+            float smoothedDb = _smoothedRms > 1e-6f ? 20f * MathF.Log10(_smoothedRms) : targetDb;
+            float desiredDb = Math.Clamp(targetDb - smoothedDb, MinGainDb, MaxGainDb);
             targetGain = MathF.Pow(10f, desiredDb / 20f);
         }
 

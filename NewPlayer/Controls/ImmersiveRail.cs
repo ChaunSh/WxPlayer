@@ -5,20 +5,27 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
+using NewPlayer.Services;
+using Windows.Foundation;
 
 namespace NewPlayer.Controls;
 
 /// <summary>Centered, expanding timeline. One rounded clip covers both sides of the playhead.</summary>
-internal sealed class ImmersiveRail
+internal sealed class ImmersiveRail : IDisposable
 {
     private readonly Grid _surface;
     private readonly Slider _range;
     private readonly Action _begin, _commit, _cancel;
     private readonly SpriteVisual _track, _fill;
     private readonly CompositionRoundedRectangleGeometry _clip;
+    private FrameworkElement? _glowCoordHost;
+    private Action<bool, Rect, float, float, bool>? _glowCallback;
+    private Func<bool>? _hdrActiveProvider;
     private uint? _pointer;
     private double _dragOffset;
-    private bool _inside, _expanded;
+    private double _ratio;
+    private float _hoverX = -1f;
+    private bool _inside, _expanded, _glowSent;
 
     public ImmersiveRail(Grid surface, Slider range, Action begin, Action commit, Action cancel)
     {
@@ -38,9 +45,21 @@ internal sealed class ImmersiveRail
         _track.Children.InsertAtTop(_fill);
         ElementCompositionPreview.SetElementChildVisual(surface, _track);
 
-        surface.SizeChanged += (_, _) => Layout(false);
-        surface.PointerEntered += (_, _) => { _inside = true; Expand(); };
-        surface.PointerExited += (_, _) => { _inside = false; Expand(); };
+        surface.SizeChanged += (_, _) => { Layout(false); UpdateGlow(); };
+        surface.PointerEntered += (_, e) =>
+        {
+            _inside = true;
+            _hoverX = (float)e.GetCurrentPoint(_surface).Position.X;
+            Expand();
+            UpdateGlow();
+        };
+        surface.PointerExited += (_, _) =>
+        {
+            _inside = false;
+            _hoverX = -1f;
+            Expand();
+            UpdateGlow();
+        };
         surface.PointerPressed += Press;
         surface.PointerMoved += Move;
         surface.PointerReleased += Release;
@@ -62,10 +81,21 @@ internal sealed class ImmersiveRail
         }
     }
 
+    public void AttachHdrGlow(FrameworkElement coordHost, Func<bool> hdrActiveProvider, Action<bool, Rect, float, float, bool> callback)
+    {
+        _glowCoordHost = coordHost;
+        _hdrActiveProvider = hdrActiveProvider;
+        _glowCallback = callback;
+    }
+
+    public void RefreshGlow() => UpdateGlow();
+
     public void SetPosition(double ratio)
     {
-        var size = new Vector2((float)Math.Clamp(ratio, 0, 1), 1);
+        _ratio = Math.Clamp(ratio, 0, 1);
+        var size = new Vector2((float)_ratio, 1);
         if (_fill.RelativeSizeAdjustment != size) _fill.RelativeSizeAdjustment = size;
+        if (_inside || _pointer.HasValue) UpdateGlow();
     }
 
     private void Expand()
@@ -76,6 +106,15 @@ internal sealed class ImmersiveRail
         Layout(Motion.Enabled);
     }
 
+    private bool IsHdrGlowWanted()
+    {
+        var st = AppServices.Settings.Settings;
+        return (_inside || _pointer.HasValue) && _hoverX >= 0 &&
+               st.EnableHdrLyrics && st.EnableHdrSeekGlow &&
+               _hdrActiveProvider?.Invoke() == true &&
+               _glowCoordHost is not null && _surface.IsLoaded && _surface.ActualWidth > 4;
+    }
+
     private void Layout(bool animate)
     {
         float height = _expanded ? 20 : 10;
@@ -83,7 +122,10 @@ internal sealed class ImmersiveRail
         var size = new Vector2(Math.Max(0, (float)_surface.ActualWidth - 2 * inset), height);
         var offset = new Vector3(inset, (30 - height) / 2, 0);
         var radius = new Vector2(height / 2);
-        float opacity = _expanded ? 1 : 0.5f;
+        // When HDR glow is active, LyricHdrView renders the bar + full-brightness HDR beam unobstructed.
+        bool hdrGlow = _expanded && IsHdrGlowWanted();
+        float opacity = _expanded ? 1f : 0.5f;
+        _track.Opacity = hdrGlow ? 0f : 1f;
         if (!animate)
         {
             _track.Size = _clip.Size = size;
@@ -115,6 +157,44 @@ internal sealed class ImmersiveRail
         _fill.StartAnimation("Opacity", fade);
     }
 
+    private void UpdateGlow()
+    {
+        if (_glowCallback is null) return;
+        if (!IsHdrGlowWanted())
+        {
+            if (_glowSent)
+            {
+                _glowSent = false;
+                _glowCallback(false, default, 0f, 0f, false);
+                _track.Opacity = 1f;
+                _fill.Opacity = _expanded ? 1f : 0.5f;
+            }
+            return;
+        }
+
+        try
+        {
+            // Expanded bar is height=20 centered vertically inside the 30px rail (y=5..25).
+            var topLeft = _surface.TransformToVisual(_glowCoordHost!).TransformPoint(new Point(0, 5));
+            double width = _surface.ActualWidth;
+            float clampedX = Math.Clamp(_hoverX, 0f, (float)width);
+            bool onPlayed = clampedX <= (float)(_ratio * width) + 4f;
+            var railRect = new Rect(topLeft.X, topLeft.Y, width, 20);
+            _glowSent = true;
+            _track.Opacity = 0f;
+            _glowCallback(true, railRect, (float)topLeft.X + clampedX, (float)_ratio, onPlayed);
+        }
+        catch
+        {
+            if (_glowSent)
+            {
+                _glowSent = false;
+                _track.Opacity = 1f;
+                _glowCallback(false, default, 0f, 0f, false);
+            }
+        }
+    }
+
     private double Ratio(PointerRoutedEventArgs e) =>
         e.GetCurrentPoint(_surface).Position.X / Math.Max(1, _surface.ActualWidth);
 
@@ -123,18 +203,24 @@ internal sealed class ImmersiveRail
         if (_pointer.HasValue || !_range.IsEnabled || !e.GetCurrentPoint(_surface).Properties.IsLeftButtonPressed ||
             !_surface.CapturePointer(e.Pointer)) return;
         _pointer = e.Pointer.PointerId;
+        _hoverX = (float)e.GetCurrentPoint(_surface).Position.X;
         _dragOffset = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch
             ? _range.Value / _range.Maximum - Ratio(e) : 0;
         _begin();
         Expand();
         Move(sender, e);
+        UpdateGlow();
     }
 
     private void Move(object sender, PointerRoutedEventArgs e)
     {
-        if (_pointer != e.Pointer.PointerId) return;
-        _range.Value = Math.Clamp(Ratio(e) + _dragOffset, 0, 1) * _range.Maximum;
-        e.Handled = true;
+        _hoverX = (float)e.GetCurrentPoint(_surface).Position.X;
+        if (_pointer == e.Pointer.PointerId)
+        {
+            _range.Value = Math.Clamp(Ratio(e) + _dragOffset, 0, 1) * _range.Maximum;
+            e.Handled = true;
+        }
+        if (_inside || _pointer.HasValue) UpdateGlow();
     }
 
     private void Release(object sender, PointerRoutedEventArgs e)
@@ -145,6 +231,7 @@ internal sealed class ImmersiveRail
         _surface.ReleasePointerCapture(e.Pointer);
         _commit();
         Expand();
+        UpdateGlow();
     }
 
     private void Cancel(object sender, PointerRoutedEventArgs e)
@@ -155,6 +242,7 @@ internal sealed class ImmersiveRail
     private void Reset()
     {
         _inside = false;
+        _hoverX = -1f;
         if (_pointer.HasValue)
         {
             _pointer = null;
@@ -162,5 +250,18 @@ internal sealed class ImmersiveRail
             _cancel();
         }
         Expand();
+        UpdateGlow();
+    }
+
+    public void Dispose()
+    {
+        if (_glowSent)
+        {
+            _glowSent = false;
+            _track.Opacity = 1f;
+            _glowCallback?.Invoke(false, default, 0f, 0f, false);
+        }
+        _glowCallback = null;
+        _glowCoordHost = null;
     }
 }

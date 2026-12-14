@@ -13,17 +13,23 @@ public sealed class AppSettings
     public bool PreloadNextTrack { get; set; } = true;
     public bool SkipVipTracks { get; set; } = false;
     public bool EnableLoudnessNormalization { get; set; } = false;
+    public double LoudnessTargetDb { get; set; } = -14.0; // -24 ~ -6 dBFS
     public bool EnableExclusiveAudio { get; set; } = false;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = true;
+    public HotkeySettings Hotkeys { get; set; } = new();
     public bool ShowTranslationInPlayer { get; set; } = true;
     public bool ShowRomajiInPlayer { get; set; } = false;
     public string PlayerLyricScaleMode { get; set; } = "Auto"; // "Auto" | "Custom"
     public int PlayerLyricScalePercent { get; set; } = 100;    // 60 ~ 180 (%)
     public bool EnableFluidBackground { get; set; } = true;
     public bool EnableHdrLyrics { get; set; }
+    public bool EnableHdrSeekGlow { get; set; } = true;
     public int HdrLyricNits { get; set; } = 600;
+    public int HdrSeekGlowNits { get; set; } = 600;
     public int DiskCacheLimitMb { get; set; } = 256;
+    public int InfoBarDurationSeconds { get; set; } = 3; // 1 ~ 10 seconds auto-dismiss countdown
+    public bool EnableTaskbarBadge { get; set; } = true;
 
     // Song download preferences
     public string DownloadFolder { get; set; } = string.Empty;
@@ -153,4 +159,100 @@ public sealed class QueueSnapshot
 {
     public List<TrackItem> Tracks { get; set; } = [];
     public int CurrentIndex { get; set; } = -1;
+}
+
+public sealed class HotkeySettings
+{
+    public const string DefaultPlayPause = "Ctrl+Alt+P";
+    public const string DefaultNextTrack = "Ctrl+Alt+Right";
+    public const string DefaultPrevTrack = "Ctrl+Alt+Left";
+    public const string DefaultToggleDesktopLyric = "Ctrl+Alt+D";
+    public const string DefaultToggleLockDesktopLyric = "Ctrl+Alt+L";
+
+    public string PlayPause { get; set; } = DefaultPlayPause;
+    public string NextTrack { get; set; } = DefaultNextTrack;
+    public string PrevTrack { get; set; } = DefaultPrevTrack;
+    public string ToggleDesktopLyric { get; set; } = DefaultToggleDesktopLyric;
+    public string ToggleLockDesktopLyric { get; set; } = DefaultToggleLockDesktopLyric;
+
+    public void ResetDefaults()
+    {
+        PlayPause = DefaultPlayPause;
+        NextTrack = DefaultNextTrack;
+        PrevTrack = DefaultPrevTrack;
+        ToggleDesktopLyric = DefaultToggleDesktopLyric;
+        ToggleLockDesktopLyric = DefaultToggleLockDesktopLyric;
+    }
+
+    public static bool TryParse(string? spec, out uint modifiers, out uint vk)
+    {
+        modifiers = 0;
+        vk = 0;
+        if (string.IsNullOrWhiteSpace(spec)) return false;
+
+        var parts = spec.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return false;
+
+        string? keyToken = null;
+        foreach (var raw in parts)
+        {
+            if (raw.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || raw.Equals("Control", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0002; // MOD_CONTROL
+            else if (raw.Equals("Alt", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0001; // MOD_ALT
+            else if (raw.Equals("Shift", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0004; // MOD_SHIFT
+            else if (raw.Equals("Win", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0008; // MOD_WIN
+            else
+                keyToken = raw;
+        }
+
+        if (string.IsNullOrWhiteSpace(keyToken)) return false;
+        vk = ParseVirtualKey(keyToken);
+        return vk != 0;
+    }
+
+    public static string ToDisplayLabel(string? spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec)) return "未设置";
+        return spec
+            .Replace("Left", "←", StringComparison.OrdinalIgnoreCase)
+            .Replace("Right", "→", StringComparison.OrdinalIgnoreCase)
+            .Replace("Up", "↑", StringComparison.OrdinalIgnoreCase)
+            .Replace("Down", "↓", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static uint ParseVirtualKey(string token)
+    {
+        if (token.Length == 1)
+        {
+            char c = char.ToUpperInvariant(token[0]);
+            if (c is >= 'A' and <= 'Z') return c;
+            if (c is >= '0' and <= '9') return c;
+        }
+        if (token.StartsWith("F", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(token[1..], out int fNum) && fNum is >= 1 and <= 24)
+            return (uint)(0x70 + fNum - 1);
+
+        return token.ToUpperInvariant() switch
+        {
+            "LEFT" or "←" => 0x25,
+            "UP" or "↑" => 0x26,
+            "RIGHT" or "→" => 0x27,
+            "DOWN" or "↓" => 0x28,
+            "SPACE" => 0x20,
+            "HOME" => 0x24,
+            "END" => 0x23,
+            "PAGEUP" => 0x21,
+            "PAGEDOWN" => 0x22,
+            "INSERT" => 0x2D,
+            "DELETE" => 0x2E,
+            "OEMPLUS" or "+" => 0xBB,
+            "OEMMINUS" or "-" => 0xBD,
+            "OEMCOMMA" or "," => 0xBC,
+            "OEMPERIOD" or "." => 0xBE,
+            _ => 0
+        };
+    }
 }

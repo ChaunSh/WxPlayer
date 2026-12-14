@@ -19,4 +19,5 @@ public static class AppServices
     public static DownloadService Download { get; } = new(Netease, Settings, Cache);
     public static CloudUploadService Uploads { get; } = new(Netease);
     public static TrayAndHotkeyService Tray { get; } = new();
+    public static AppBadgeService Badge { get; } = new();
 }

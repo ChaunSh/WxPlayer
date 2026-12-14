@@ -1,9 +1,9 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "1.2.8"
+  #define MyAppVersion "1.2.13"
 #endif
 
 #ifndef PublishDir
-  #define PublishDir "..\publish\WxPlayer-1.2.8-x64"
+  #define PublishDir "..\publish\WxPlayer-1.2.13-x64"
 #endif
 
 #define MyAppName "WxPlayer"
@@ -52,8 +52,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "WxPlayer.App_pc1qcvc6zpb2w!App"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "WxPlayer.App_pc1qcvc6zpb2w!App"; Tasks: desktopicon
 
 [Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\register-sparse.ps1"" -AppDir ""{app}"""; Flags: runhidden waituntilterminated skipifdoesntexist
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

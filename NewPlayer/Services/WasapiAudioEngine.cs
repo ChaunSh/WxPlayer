@@ -13,6 +13,9 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
     private const int AUDCLNT_SHAREMODE_EXCLUSIVE = 1;
     private const uint AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000;
     private const int AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED = unchecked((int)0x88890019);
+    private const int AUDCLNT_E_BUFFER_TOO_LARGE = unchecked((int)0x88890006);
+    private const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
+    private const uint WAIT_OBJECT_0 = 0;
     private const uint MF_SOURCE_READER_FIRST_AUDIO_STREAM = 0xFFFFFFFD;
     private const uint MF_SOURCE_READER_ALL_STREAMS = 0xFFFFFFFE;
     private const uint MF_SOURCE_READER_MEDIASOURCE = 0xFFFFFFFF;
@@ -48,8 +51,10 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
 
     private readonly LoudnessNormalizer _normalizer = new();
     private readonly ManualResetEventSlim _wakeEvent = new(false);
+    private readonly ManualResetEventSlim _audioReleased = new(false);
     private readonly object _seekGate = new();
     private Thread? _thread;
+    private volatile nint _activeWasapiEvent;
     private volatile bool _stopRequested;
     private volatile bool _playing;
     private volatile bool _buffering;
@@ -80,15 +85,24 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
         set => _normalize = value;
     }
 
+    public float LoudnessTargetDb
+    {
+        get => _normalizer.TargetRmsDb;
+        set => _normalizer.TargetRmsDb = value;
+    }
+
     public event Action? Ended;
     public event Action<string>? Failed;
     public event Action<bool>? StateChanged;
+    public event Action<bool>? BufferingChanged;
     public event Action? SeekCompleted;
 
     public void Start(string uriOrPath, string? deviceId, bool exclusive, bool normalizeLoudness,
-        float volume, TimeSpan? resumePosition, int bufferSeconds)
+        float volume, TimeSpan? resumePosition, int bufferSeconds,
+        float loudnessTargetDb = LoudnessNormalizer.DefaultTargetRmsDb, bool startPlaying = true)
     {
         _normalize = normalizeLoudness;
+        _normalizer.TargetRmsDb = loudnessTargetDb;
         _volume = Math.Clamp(volume, 0f, 1f);
         _normalizer.Reset();
         if (resumePosition is { TotalMilliseconds: > 500 } pos)
@@ -96,14 +110,15 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
             Interlocked.Exchange(ref _positionTicks, pos.Ticks);
             _pendingSeekTicks = pos.Ticks;
         }
-        _playing = true;
-        _buffering = true;
+        _playing = startPlaying;
+        _buffering = bufferSeconds > 0;
+        if (_buffering) BufferingChanged?.Invoke(true);
 
         _thread = new Thread(() => RunLoop(uriOrPath, deviceId, exclusive, bufferSeconds))
         {
             IsBackground = true,
             Name = exclusive ? "WxPlayer-WASAPI-Exclusive" : "WxPlayer-WASAPI-Shared",
-            Priority = ThreadPriority.AboveNormal
+            Priority = exclusive ? ThreadPriority.Highest : ThreadPriority.AboveNormal
         };
         _thread.Start();
     }
@@ -146,17 +161,29 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
         nint renderClient = 0;
         nint wasapiEvent = 0;
         nint negotiatedFormatPtr = 0;
+        nint mmcssHandle = 0;
+        Thread? decoderThread = null;
+        ManualResetEventSlim? decoderWake = null;
+        bool decoderStop = false;
+        bool started = false;
 
         try
         {
             int hr = CoInitializeEx(0, 0); // COINIT_MULTITHREADED
             comInit = hr is 0 or 1;
+            if (exclusive)
+            {
+                uint taskIndex = 0;
+                mmcssHandle = AvSetMmThreadCharacteristicsW("Pro Audio", ref taskIndex);
+            }
             EnsureMfStarted();
             mfInit = true;
+            if (_stopRequested) return;
 
             // 1. Open source via Media Foundation (supports local files & HTTP/HTTPS URLs)
             hr = MFCreateSourceReaderFromURL(uriOrPath, 0, out reader);
             ThrowIfFailed(hr, "无法打开音频流");
+            if (_stopRequested) return;
 
             // Select only the first audio stream
             ThrowIfFailed(ReaderSetStreamSelection(reader, MF_SOURCE_READER_ALL_STREAMS, 0), "无法配置音频流");
@@ -202,7 +229,9 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
                 ThrowIfFailed(EnumGetDefaultAudioEndpoint(enumerator, 0 /* eRender */, 1 /* eMultimedia */, out device), "无法获取默认音频输出设备");
 
             var iidClient = IID_IAudioClient;
+            if (_stopRequested) return;
             ThrowIfFailed(DeviceActivate(device, ref iidClient, CLSCTX_ALL, 0, out audioClient), "无法激活音频设备");
+            if (_stopRequested) return;
 
             // 3. Negotiate format & initialize IAudioClient
             int sampleRate;
@@ -235,63 +264,157 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
             // 5. Setup WASAPI event & render client
             wasapiEvent = CreateEventW(0, 0, 0, 0);
             if (wasapiEvent == 0) throw new InvalidOperationException("CreateEventW failed");
+            _activeWasapiEvent = wasapiEvent;
             ThrowIfFailed(AudioClientSetEventHandle(audioClient, wasapiEvent), "无法绑定音频事件句柄");
             ThrowIfFailed(AudioClientGetBufferSize(audioClient, out uint bufferFrames), "无法读取音频缓冲区大小");
             var iidRender = IID_IAudioRenderClient;
             ThrowIfFailed(AudioClientGetService(audioClient, ref iidRender, out renderClient), "无法获取音频渲染接口");
 
             // Apply initial seek if requested
-            ApplyPendingSeek(reader);
+            var (initialSeekApplied, initialSeekTarget) = ApplyPendingSeek(reader, isInitial: true);
+            long skipUntilTicks = initialSeekApplied && initialSeekTarget > 2_000_000 ? initialSeekTarget : 0;
 
             // 6. Optional pre-buffering for remote HTTP streams
+            var queueGate = new object();
             var pcmQueue = new Queue<float[]>();
             int queuedSamples = 0;
             bool isRemote = uriOrPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                             uriOrPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
             int targetPrebufferSamples = isRemote && bufferSeconds > 0
-                ? sampleRate * channels * Math.Clamp(bufferSeconds, 0, 15)
-                : sampleRate * channels / 5; // 200ms local pre-fill
+                ? sampleRate * channels * Math.Clamp(bufferSeconds, 0, 10)
+                : sampleRate * channels / 4; // 250ms local pre-fill
+            int maxBufferedSamples = Math.Max(targetPrebufferSamples, sampleRate * channels * 3);
             bool endOfStream = false;
+            string? decodeError = null;
 
             while (!_stopRequested && !endOfStream && queuedSamples < targetPrebufferSamples)
             {
-                if (!ReadNextPcmChunk(reader, readerRate, readerChannels, sampleRate, channels, pcmQueue, ref queuedSamples, out endOfStream))
+                if (!ReadNextPcmChunk(reader, readerRate, readerChannels, sampleRate, channels, pcmQueue, ref queuedSamples, ref skipUntilTicks, out endOfStream))
                     break;
             }
 
-            _buffering = false;
+            if (_buffering)
+            {
+                _buffering = false;
+                BufferingChanged?.Invoke(false);
+            }
             if (_stopRequested) return;
+
+            // Dedicated background decoder thread so real-time WASAPI Exclusive DMA writes NEVER block on MF/HTTP/disk I/O.
+            decoderWake = new ManualResetEventSlim(true);
+            nint readerForDecoder = reader;
+            long decoderSkipUntil = skipUntilTicks;
+            decoderThread = new Thread(() =>
+            {
+                bool dCom = CoInitializeEx(0, 0) is 0 or 1;
+                try
+                {
+                    while (!Volatile.Read(ref decoderStop) && !_stopRequested)
+                    {
+                        var (needSeek, seekTarget) = ApplyPendingSeek(readerForDecoder, isInitial: false);
+                        if (needSeek)
+                        {
+                            decoderSkipUntil = seekTarget > 2_000_000 ? seekTarget : 0;
+                            lock (queueGate)
+                            {
+                                pcmQueue.Clear();
+                                queuedSamples = 0;
+                                endOfStream = false;
+                            }
+                            _normalizer.Reset();
+                            SeekCompleted?.Invoke();
+                        }
+
+                        int currentQueued;
+                        bool eos;
+                        lock (queueGate)
+                        {
+                            currentQueued = queuedSamples;
+                            eos = endOfStream;
+                        }
+
+                        if (eos || currentQueued >= maxBufferedSamples)
+                        {
+                            decoderWake.Reset();
+                            decoderWake.Wait(40);
+                            continue;
+                        }
+
+                        var localQ = new Queue<float[]>(2);
+                        int localCount = 0;
+                        bool localEos;
+                        if (!ReadNextPcmChunk(readerForDecoder, readerRate, readerChannels, sampleRate, channels, localQ, ref localCount, ref decoderSkipUntil, out localEos))
+                        {
+                            lock (queueGate) endOfStream = true;
+                            continue;
+                        }
+                        lock (queueGate)
+                        {
+                            while (localQ.Count > 0) pcmQueue.Enqueue(localQ.Dequeue());
+                            queuedSamples += localCount;
+                            if (localEos) endOfStream = true;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    if (!_stopRequested && !decoderStop)
+                        decodeError = ex.Message;
+                }
+                finally
+                {
+                    if (dCom) CoUninitialize();
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "WxPlayer-MF-Decoder",
+                Priority = ThreadPriority.Normal
+            };
+            decoderThread.Start();
 
             // Pre-fill one silent buffer before Start() so event-driven Exclusive drivers always fire immediately
             if (RenderClientGetBuffer(renderClient, bufferFrames, out nint initPtr) == 0)
                 RenderClientReleaseBuffer(renderClient, bufferFrames, 2 /* AUDCLNT_BUFFERFLAGS_SILENT */);
 
-            bool started = false;
             if (_playing)
             {
                 ThrowIfFailed(AudioClientStart(audioClient), "无法启动音频输出");
                 started = true;
                 StateChanged?.Invoke(true);
             }
+            else
+            {
+                StateChanged?.Invoke(false);
+            }
 
             float[] mixBuf = new float[Math.Max(1024, (int)bufferFrames * channels)];
             int currentOffset = 0;
             float[]? currentChunk = null;
-            int lowWaterSamples = Math.Max(sampleRate * channels / 2, (int)bufferFrames * channels * 2);
 
-            // 7. Main event-driven render loop
+            // 7. Main real-time event-driven render loop (zero I/O on this thread)
             while (!_stopRequested)
             {
-                if (ApplyPendingSeek(reader))
+                if (decodeError is not null)
+                    throw new InvalidOperationException(decodeError);
+
+                bool hasSeek;
+                lock (_seekGate) hasSeek = _pendingSeekTicks >= 0;
+                if (hasSeek)
                 {
-                    pcmQueue.Clear();
-                    queuedSamples = 0;
                     currentChunk = null;
                     currentOffset = 0;
-                    endOfStream = false;
-                    _normalizer.Reset();
-                    if (started) { AudioClientStop(audioClient); AudioClientReset(audioClient); AudioClientStart(audioClient); }
-                    SeekCompleted?.Invoke();
+                    decoderWake.Set();
+                    if (started)
+                    {
+                        AudioClientStop(audioClient);
+                        AudioClientReset(audioClient);
+                        if (RenderClientGetBuffer(renderClient, bufferFrames, out _) == 0)
+                            RenderClientReleaseBuffer(renderClient, bufferFrames, 2);
+                        AudioClientStart(audioClient);
+                    }
+                    Thread.Sleep(10);
+                    continue;
                 }
 
                 if (!_playing)
@@ -312,9 +435,10 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
                     started = true;
                 }
 
-                // Wait for WASAPI to signal buffer space (timeout 100ms to remain responsive to pause/seek/stop)
-                WaitForSingleObject(wasapiEvent, 100);
+                // Wait for WASAPI to signal buffer space; NEVER write on WAIT_TIMEOUT (prevents HDMI DMA stall/crash).
+                uint waitRes = WaitForSingleObject(wasapiEvent, 100);
                 if (_stopRequested || !_playing) continue;
+                if (waitRes != WAIT_OBJECT_0) continue;
 
                 uint framesToWrite;
                 if (exclusive)
@@ -323,30 +447,31 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
                 }
                 else
                 {
-                    if (AudioClientGetCurrentPadding(audioClient, out uint padding) != 0) break;
-                    framesToWrite = bufferFrames - padding;
+                    int padHr = AudioClientGetCurrentPadding(audioClient, out uint padding);
+                    if (padHr == AUDCLNT_E_DEVICE_INVALIDATED)
+                        throw new COMException("音频输出设备已断开或重新配置", padHr);
+                    if (padHr != 0) continue;
+                    framesToWrite = bufferFrames > padding ? bufferFrames - padding : 0;
                 }
                 if (framesToWrite == 0) continue;
 
                 int samplesNeeded = (int)framesToWrite * channels;
                 if (mixBuf.Length < samplesNeeded) mixBuf = new float[samplesNeeded];
 
-                // Top up decoded PCM queue
-                while (!endOfStream && queuedSamples < Math.Max(samplesNeeded, lowWaterSamples) && !_stopRequested)
-                {
-                    if (!ReadNextPcmChunk(reader, readerRate, readerChannels, sampleRate, channels, pcmQueue, ref queuedSamples, out endOfStream))
-                        break;
-                }
-
                 int filled = 0;
+                bool eosNow;
                 while (filled < samplesNeeded)
                 {
                     if (currentChunk is null || currentOffset >= currentChunk.Length)
                     {
-                        if (pcmQueue.Count == 0) break;
-                        currentChunk = pcmQueue.Dequeue();
-                        queuedSamples -= currentChunk.Length;
+                        lock (queueGate)
+                        {
+                            if (pcmQueue.Count == 0) break;
+                            currentChunk = pcmQueue.Dequeue();
+                            queuedSamples -= currentChunk.Length;
+                        }
                         currentOffset = 0;
+                        decoderWake.Set();
                     }
                     int take = Math.Min(samplesNeeded - filled, currentChunk.Length - currentOffset);
                     Array.Copy(currentChunk, currentOffset, mixBuf, filled, take);
@@ -354,9 +479,9 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
                     currentOffset += take;
                 }
 
-                if (filled == 0 && endOfStream)
+                lock (queueGate) eosNow = endOfStream && pcmQueue.Count == 0;
+                if (filled == 0 && eosNow)
                 {
-                    // Drain finished -> track ended
                     _playing = false;
                     AudioClientStop(audioClient);
                     started = false;
@@ -365,7 +490,10 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
                 }
 
                 if (filled < samplesNeeded)
+                {
                     Array.Clear(mixBuf, filled, samplesNeeded - filled);
+                    decoderWake.Set();
+                }
 
                 // Exclusive mode: strict bit-perfect passthrough (no software volume or DSP).
                 // Shared mode: apply loudness normalization + software volume.
@@ -375,6 +503,7 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
 
                 // Write to WASAPI buffer
                 hr = RenderClientGetBuffer(renderClient, framesToWrite, out nint outPtr);
+                if (hr == AUDCLNT_E_BUFFER_TOO_LARGE) continue;
                 if (hr != 0) throw new COMException($"IAudioRenderClient.GetBuffer failed (0x{hr:X8})", hr);
 
                 PackOutputSamples(span, outPtr, encoding);
@@ -396,20 +525,37 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
         }
         finally
         {
+            // 1. Release WASAPI Exclusive hardware lock IMMEDIATELY before waiting on MF/network decoder teardown.
             _buffering = false;
-            if (negotiatedFormatPtr != 0) CoTaskMemFree(negotiatedFormatPtr);
-            if (wasapiEvent != 0) CloseHandle(wasapiEvent);
-            if (renderClient != 0) Marshal.Release(renderClient);
-            if (audioClient != 0) Marshal.Release(audioClient);
-            if (device != 0) Marshal.Release(device);
-            if (enumerator != 0) Marshal.Release(enumerator);
+            _activeWasapiEvent = 0;
+            if (started && audioClient != 0)
+            {
+                try { AudioClientStop(audioClient); } catch { }
+                started = false;
+            }
+            if (mmcssHandle != 0) { AvRevertMmThreadCharacteristics(mmcssHandle); mmcssHandle = 0; }
+            if (renderClient != 0) { Marshal.Release(renderClient); renderClient = 0; }
+            if (audioClient != 0) { Marshal.Release(audioClient); audioClient = 0; }
+            if (device != 0) { Marshal.Release(device); device = 0; }
+            if (enumerator != 0) { Marshal.Release(enumerator); enumerator = 0; }
+            if (negotiatedFormatPtr != 0) { CoTaskMemFree(negotiatedFormatPtr); negotiatedFormatPtr = 0; }
+            if (wasapiEvent != 0) { CloseHandle(wasapiEvent); wasapiEvent = 0; }
+            try { _audioReleased.Set(); } catch { }
+
+            // 2. Now safely stop & release the Media Foundation decoder thread.
+            Volatile.Write(ref decoderStop, true);
+            decoderWake?.Set();
+            if (decoderThread is { IsAlive: true })
+                decoderThread.Join(500);
+            decoderWake?.Dispose();
+
             if (reader != 0) Marshal.Release(reader);
             if (mfInit) ReleaseMf();
             if (comInit) CoUninitialize();
         }
     }
 
-    private bool ApplyPendingSeek(nint reader)
+    private (bool Applied, long TargetTicks) ApplyPendingSeek(nint reader, bool isInitial)
     {
         long seekTicks;
         lock (_seekGate)
@@ -417,50 +563,81 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
             seekTicks = _pendingSeekTicks;
             _pendingSeekTicks = -1;
         }
-        if (seekTicks < 0) return false;
+        if (seekTicks < 0) return (false, -1);
+
+        if (!isInitial)
+            ReaderFlush(reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+
         var pv = new PROPVARIANT { vt = 20 /* VT_I8 */, hVal = seekTicks };
         var guid = Guid.Empty;
-        ReaderSetCurrentPosition(reader, ref guid, ref pv);
-        return true;
+        int hr = ReaderSetCurrentPosition(reader, ref guid, ref pv);
+        if (hr < 0 && isInitial)
+        {
+            // Some MF HTTP/FLAC sources require priming one sample before SetCurrentPosition succeeds.
+            if (ReaderReadSample(reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, out _, out _, out _, out nint prime) == 0 && prime != 0)
+                Marshal.Release(prime);
+            ReaderFlush(reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+            ReaderSetCurrentPosition(reader, ref guid, ref pv);
+        }
+        return (true, seekTicks);
     }
 
     private bool ReadNextPcmChunk(nint reader, int srcRate, int srcChannels, int dstRate, int dstChannels,
-        Queue<float[]> queue, ref int queuedSamples, out bool endOfStream)
+        Queue<float[]> queue, ref int queuedSamples, ref long skipUntilTicks, out bool endOfStream)
     {
         endOfStream = false;
-        int hr = ReaderReadSample(reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, out _, out uint flags, out _, out nint sample);
-        if (hr != 0) throw new COMException($"音频解码失败 (0x{hr:X8})", hr);
-        if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
+        while (!_stopRequested)
         {
-            if (sample != 0) Marshal.Release(sample);
-            endOfStream = true;
-            return false;
-        }
-        if (sample == 0) return true;
-        try
-        {
-            hr = SampleConvertToContiguousBuffer(sample, out nint buffer);
-            if (hr != 0 || buffer == 0) return true;
+            int hr = ReaderReadSample(reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, out _, out uint flags, out long sampleTs, out nint sample);
+            if (hr != 0) throw new COMException($"音频解码失败 (0x{hr:X8})", hr);
+            if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
+            {
+                if (sample != 0) Marshal.Release(sample);
+                endOfStream = true;
+                skipUntilTicks = 0;
+                return false;
+            }
+            if (sample == 0) continue;
+
+            // Fast-skip samples before the seek target (handles keyframe overshoot & non-seekable HTTP streams).
+            if (skipUntilTicks > 0)
+            {
+                if (sampleTs >= 0 && sampleTs < skipUntilTicks - 2_500_000)
+                {
+                    Marshal.Release(sample);
+                    continue;
+                }
+                skipUntilTicks = 0;
+                if (sampleTs >= 0)
+                    Interlocked.Exchange(ref _positionTicks, sampleTs);
+            }
+
             try
             {
-                hr = BufferLock(buffer, out nint dataPtr, out _, out uint currentLen);
-                if (hr == 0 && dataPtr != 0 && currentLen >= 4)
+                hr = SampleConvertToContiguousBuffer(sample, out nint buffer);
+                if (hr != 0 || buffer == 0) return true;
+                try
                 {
-                    int srcFloatCount = (int)(currentLen / 4);
-                    var srcSpan = new ReadOnlySpan<float>((void*)dataPtr, srcFloatCount);
-                    var chunk = ConvertAudioFormat(srcSpan, srcRate, srcChannels, dstRate, dstChannels);
-                    if (chunk.Length > 0)
+                    hr = BufferLock(buffer, out nint dataPtr, out _, out uint currentLen);
+                    if (hr == 0 && dataPtr != 0 && currentLen >= 4)
                     {
-                        queue.Enqueue(chunk);
-                        queuedSamples += chunk.Length;
+                        int srcFloatCount = (int)(currentLen / 4);
+                        var srcSpan = new ReadOnlySpan<float>((void*)dataPtr, srcFloatCount);
+                        var chunk = ConvertAudioFormat(srcSpan, srcRate, srcChannels, dstRate, dstChannels);
+                        if (chunk.Length > 0)
+                        {
+                            queue.Enqueue(chunk);
+                            queuedSamples += chunk.Length;
+                        }
                     }
+                    if (hr == 0) BufferUnlock(buffer);
                 }
-                if (hr == 0) BufferUnlock(buffer);
+                finally { Marshal.Release(buffer); }
             }
-            finally { Marshal.Release(buffer); }
+            finally { Marshal.Release(sample); }
+            return true;
         }
-        finally { Marshal.Release(sample); }
-        return true;
+        return false;
     }
 
     private static float[] ConvertAudioFormat(ReadOnlySpan<float> src, int srcRate, int srcCh, int dstRate, int dstCh)
@@ -560,7 +737,7 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
     private static void InitializeExclusiveClient(nint audioClient, nint formatPtr)
     {
         ThrowIfFailed(AudioClientGetDevicePeriod(audioClient, out long defaultPeriod, out _), "无法查询设备周期");
-        long hnsDuration = Math.Max(defaultPeriod, 100_000); // >= 10ms
+        long hnsDuration = Math.Max(defaultPeriod * 4, 400_000);
         var session = Guid.Empty;
         int hr = AudioClientInitialize(audioClient, AUDCLNT_SHAREMODE_EXCLUSIVE,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK, hnsDuration, hnsDuration, formatPtr, ref session);
@@ -711,10 +888,24 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
         _disposed = true;
         _stopRequested = true;
         _playing = false;
-        _wakeEvent.Set();
+        nint ev = _activeWasapiEvent;
+        if (ev != 0) SetEvent(ev);
+        try { _wakeEvent.Set(); } catch { }
         if (_thread is { IsAlive: true } t && t != Thread.CurrentThread)
-            t.Join(1500);
-        _wakeEvent.Dispose();
+        {
+            // Wait for WASAPI hardware (IAudioClient) to be stopped & COM-released (usually < 5ms).
+            try { _audioReleased.Wait(1500); } catch { }
+            if (t.Join(150))
+            {
+                try { _wakeEvent.Dispose(); } catch { }
+                try { _audioReleased.Dispose(); } catch { }
+            }
+        }
+        else
+        {
+            try { _wakeEvent.Dispose(); } catch { }
+            try { _audioReleased.Dispose(); } catch { }
+        }
     }
 
     // --- COM VTable Helpers ---
@@ -866,6 +1057,9 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
         return hr;
     }
 
+    private static int ReaderFlush(nint r, uint idx) =>
+        ((delegate* unmanaged[Stdcall]<nint, uint, int>)Vtbl(r)[10])(r, idx);
+
     private static int ReaderGetPresentationAttribute(nint r, uint idx, Guid attr, out PROPVARIANT val)
     {
         PROPVARIANT pv = default;
@@ -952,6 +1146,9 @@ internal sealed unsafe class WasapiAudioEngine : IDisposable
     [DllImport("mfplat.dll")] private static extern int MFCreateMediaType(out nint ppMFType);
     [DllImport("mfreadwrite.dll", CharSet = CharSet.Unicode)] private static extern int MFCreateSourceReaderFromURL(string pwszURL, nint pAttributes, out nint ppSourceReader);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint CreateEventW(nint lpEventAttributes, int bManualReset, int bInitialState, nint lpName);
+    [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetEvent(nint hEvent);
     [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(nint hHandle, uint dwMilliseconds);
     [DllImport("kernel32.dll")] private static extern int CloseHandle(nint hObject);
+    [DllImport("avrt.dll", CharSet = CharSet.Unicode)] private static extern nint AvSetMmThreadCharacteristicsW(string taskName, ref uint taskIndex);
+    [DllImport("avrt.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AvRevertMmThreadCharacteristics(nint avrtHandle);
 }

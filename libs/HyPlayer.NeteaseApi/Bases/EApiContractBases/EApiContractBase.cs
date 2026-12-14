@@ -31,8 +31,6 @@ public abstract class
         ApplyXRealIp(requestMessage, option);
         ApplyUserAgent(requestMessage, option);
         var cookies = BuildRequestCookies(option);
-        ApplyCookieHeader(requestMessage, cookies);
-
         var csrfToken = cookies.GetValueOrDefault("__csrf");
 
         var dataHeader = new Dictionary<string, string?>()
@@ -64,6 +62,13 @@ public abstract class
             dataHeader["MUSIC_A"] = cookies.GetValueOrDefault("MUSIC_A");
         dataHeader.MergeDictionary(option.AdditionalParameters.EApiHeaders);
 
+        // Keep the HTTP Cookie header aligned with EApi dataHeader client identity
+        // (os / appver / versioncode) unless explicitly customized in AdditionalParameters.Cookies.
+        SyncEApiIdentityCookie(cookies, dataHeader, option, "os");
+        SyncEApiIdentityCookie(cookies, dataHeader, option, "appver");
+        SyncEApiIdentityCookie(cookies, dataHeader, option, "versioncode");
+        ApplyCookieHeader(requestMessage, cookies);
+
 
         if (actualRequest is EApiActualRequestBase eApiActualRequestBase)
         {
@@ -87,6 +92,32 @@ public abstract class
         ApplyAdditionalHeaders(requestMessage, option);
 
         return Task.FromResult(requestMessage);
+    }
+
+    private static void SyncEApiIdentityCookie(
+        Dictionary<string, string?> cookies,
+        Dictionary<string, string?> dataHeader,
+        ApiHandlerOption option,
+        string key)
+    {
+        if (option.AdditionalParameters.Cookies.ContainsKey(key))
+            return;
+
+        if (option.AdditionalParameters.EApiHeaders.ContainsKey(key))
+        {
+            if (dataHeader.TryGetValue(key, out var customVal) && !string.IsNullOrEmpty(customVal))
+                cookies[key] = customVal;
+            else
+                cookies.Remove(key);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(cookies.GetValueOrDefault(key)) &&
+            dataHeader.TryGetValue(key, out var defaultVal) &&
+            !string.IsNullOrWhiteSpace(defaultVal))
+        {
+            cookies[key] = defaultVal;
+        }
     }
 
     public override async Task<Results<TResponseModel, ErrorResultBase>> ProcessResponseAsync<TResponseModel>(

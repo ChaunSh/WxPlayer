@@ -46,33 +46,43 @@ internal sealed class LyricHdrView : ILyricView
     private double _started, _duration, _positionMs, _positionAt;
     private double _fluidElapsed, _fluidAnchor, _lastDraw = double.NegativeInfinity;
     private bool _browsing, _playing, _motion, _rendering, _failed, _closed, _dirty = true;
+    private bool _drawLyrics = true;
+    private float _lyricHighlight, _seekGlowHighlight;
+    private bool _glowActive, _glowOnPlayed;
+    private Rect _glowRailRect;
+    private float _glowCursorX, _glowRatio;
 
     /// <summary>Raised on the UI thread when presenting fails, e.g. after a device loss.</summary>
     public event Action? Failed;
 
     public LyricHdrView(Grid host, ParsedLyrics lyrics, bool translation, bool romaji, float font,
-        LyricLuminance light, Func<double> clock, Grid? backdropHost = null, ILyricBackdrop? backdrop = null)
+        LyricLuminance light, Func<double> clock, Grid? backdropHost = null, ILyricBackdrop? backdrop = null,
+        int lyricNits = 600, int seekGlowNits = 600, bool drawLyrics = true)
     {
         if (!light.IsHdr) throw new ArgumentException("An HDR output is required.", nameof(light));
         _lyrics = lyrics;
         _translation = translation;
         _romaji = romaji;
         _light = light;
+        _lyricHighlight = light.ResolveTarget(lyricNits);
+        _seekGlowHighlight = light.ResolveTarget(seekGlowNits);
+        _drawLyrics = drawLyrics;
         _clock = clock;
         _backdrop = backdrop;
-        _width = (float)host.ActualWidth;
-        _height = (float)host.ActualHeight;
+        _width = MathF.Max(1f, (float)host.ActualWidth);
+        _height = MathF.Max(1f, (float)host.ActualHeight);
         bool useBackdropHost = backdropHost is { IsLoaded: true, ActualWidth: >= 1, ActualHeight: >= 1 };
         _panelHost = useBackdropHost ? backdropHost! : host;
-        _panelWidth = (float)_panelHost.ActualWidth;
-        _panelHeight = (float)_panelHost.ActualHeight;
-        if (useBackdropHost)
+        _panelWidth = MathF.Max(1f, (float)_panelHost.ActualWidth);
+        _panelHeight = MathF.Max(1f, (float)_panelHost.ActualHeight);
+        if (useBackdropHost && host.ActualWidth >= 1 && host.ActualHeight >= 1)
         {
             var origin = host.TransformToVisual(_panelHost).TransformPoint(new Point(0, 0));
             _lyricX = (float)origin.X;
             _lyricY = (float)origin.Y;
         }
-        float dpi = 96 * (float)host.XamlRoot.RasterizationScale;
+        var root = host.XamlRoot ?? _panelHost.XamlRoot;
+        float dpi = 96 * (float)(root?.RasterizationScale ?? 1.0);
         _gap = LyricSurface.RowGap(font);
         _inset = LyricSurface.SideInset(_width);
         _tolerance = CanvasGeometry.ComputeFlatteningTolerance(dpi, ActiveScale);
@@ -279,6 +289,21 @@ internal sealed class LyricHdrView : ILyricView
         if (_playing && _motion) _fluidElapsed += Math.Max(0, now - _fluidAnchor);
         _fluidAnchor = now;
 
+        if (!_drawLyrics || _lyrics.Lines.Count == 0 || _width < 2 || _height < 2)
+        {
+            if (_rows.Count > 0) ClearRows();
+            _active = active;
+            _hover = hover;
+            _browsing = browsing;
+            _positionMs = positionMs;
+            _positionAt = now;
+            _playing = playing;
+            _motion = motion;
+            _dirty = true;
+            RequestFrame();
+            return;
+        }
+
         int last = _lyrics.Lines.Count - 1;
         int anchor = Math.Clamp((int)line, 0, last);
         bool jump = _rows.Count == 0 || anchor < _first - 8 || anchor > _last + 8;
@@ -332,6 +357,43 @@ internal sealed class LyricHdrView : ILyricView
         RequestFrame();
     }
 
+    public void SetLuminanceTargets(int lyricNits, int seekGlowNits)
+    {
+        if (_closed || _failed) return;
+        float nextLyric = _light.ResolveTarget(lyricNits);
+        float nextGlow = _light.ResolveTarget(seekGlowNits);
+        if (MathF.Abs(nextLyric - _lyricHighlight) < 0.001f &&
+            MathF.Abs(nextGlow - _seekGlowHighlight) < 0.001f) return;
+        _lyricHighlight = nextLyric;
+        _seekGlowHighlight = nextGlow;
+        double now = _clock();
+        foreach (var row in _rows.Values)
+            row.Luminance.Set(RowLuminance(row.Index, _active), now, 0, true, 0);
+        _dirty = true;
+        RequestFrame();
+    }
+
+    public void SetLyricsVisible(bool visible)
+    {
+        if (_closed || _failed || _drawLyrics == visible) return;
+        _drawLyrics = visible;
+        _dirty = true;
+        RequestFrame();
+    }
+
+    public void SetSeekGlow(bool active, Rect railRect, float cursorX, float ratio, bool onPlayed)
+    {
+        if (_closed || _failed) return;
+        if (!active && !_glowActive) return;
+        _glowActive = active;
+        _glowRailRect = railRect;
+        _glowCursorX = cursorX;
+        _glowRatio = Math.Clamp(ratio, 0f, 1f);
+        _glowOnPlayed = onPlayed;
+        _dirty = true;
+        RequestFrame();
+    }
+
     private void RequestFrame()
     {
         if (_rendering || _closed || _failed) return;
@@ -357,7 +419,7 @@ internal sealed class LyricHdrView : ILyricView
             3 => 0.10f,
             _ => 0f
         };
-        return _light.PaperWhite + (_light.Highlight - _light.PaperWhite) * boost;
+        return _light.PaperWhite + (_lyricHighlight - _light.PaperWhite) * boost;
     }
 
     private bool HasFluidMotion => _playing && _motion && _scaledCover is not null;
@@ -423,23 +485,27 @@ internal sealed class LyricHdrView : ILyricView
         using (var ds = _output!.Begin())
         {
             DrawBackdrop(ds, fluidTime);
-            ds.Antialiasing = CanvasAntialiasing.Aliased;
-            using (ds.CreateLayer(1, new Rect(_lyricX, _lyricY, _width, _height)))
+            DrawSeekGlow(ds);
+            if (_drawLyrics && _rows.Count > 0 && _width >= 2 && _height >= 2)
             {
-                ds.Antialiasing = CanvasAntialiasing.Antialiased;
-                foreach (var row in _rows.Values)
+                ds.Antialiasing = CanvasAntialiasing.Aliased;
+                using (ds.CreateLayer(1, new Rect(_lyricX, _lyricY, _width, _height)))
                 {
-                    float opacity = row.Opacity.Sample(now, ref animating);
-                    float scale = row.Scale.Sample(now, ref animating);
-                    float level = row.Luminance.Sample(now, ref animating, _light.PaperWhite);
-                    float top = row.Top + offset, half = row.Height * 0.5f;
-                    float reach = half * scale + 8;
-                    if (opacity < 0.004f || top + half + reach < 0 || top + half - reach > _height) continue;
-                    ds.Transform = Matrix3x2.CreateScale(scale, new Vector2(0, half))
-                                 * Matrix3x2.CreateTranslation(_lyricX + _inset, _lyricY + top);
-                    DrawRow(ds, row, opacity, level, ms, ref animating);
+                    ds.Antialiasing = CanvasAntialiasing.Antialiased;
+                    foreach (var row in _rows.Values)
+                    {
+                        float opacity = row.Opacity.Sample(now, ref animating);
+                        float scale = row.Scale.Sample(now, ref animating);
+                        float level = row.Luminance.Sample(now, ref animating, _light.PaperWhite);
+                        float top = row.Top + offset, half = row.Height * 0.5f;
+                        float reach = half * scale + 8;
+                        if (opacity < 0.004f || top + half + reach < 0 || top + half - reach > _height) continue;
+                        ds.Transform = Matrix3x2.CreateScale(scale, new Vector2(0, half))
+                                     * Matrix3x2.CreateTranslation(_lyricX + _inset, _lyricY + top);
+                        DrawRow(ds, row, opacity, level, ms, ref animating);
+                    }
+                    ds.Transform = Matrix3x2.Identity;
                 }
-                ds.Transform = Matrix3x2.Identity;
             }
         }
         _output.Present();
@@ -464,6 +530,102 @@ internal sealed class LyricHdrView : ILyricView
             ds.Transform = Matrix3x2.Identity;
         }
         ds.FillRectangle(full, _veilGradient!);
+    }
+
+    private void DrawSeekGlow(CanvasDrawingSession ds)
+    {
+        if (!_glowActive) return;
+        RenderSeekGlow(ds, _ink!, _glowRailRect, _glowCursorX, _glowRatio, _glowOnPlayed,
+            _light.PaperWhite, _seekGlowHighlight);
+    }
+
+    // Draws the expanded seek bar and focused vertical HDR soft-glow bar directly with
+    // CanvasSolidColorBrush.CreateHdr (the exact same FP16 path as HDR lyric glyphs),
+    // avoiding 2-arg CanvasLinearGradientBrush.CreateHdr which defaults to 8-bit UNORM and clamps scRGB > 1.0.
+    internal static void RenderSeekGlow(
+        CanvasDrawingSession ds,
+        CanvasSolidColorBrush ink,
+        Rect railRect,
+        float cursorX,
+        float ratio,
+        bool onPlayed,
+        float paperWhite,
+        float glowHighlight)
+    {
+        if (railRect.Width <= 1 || railRect.Height <= 1) return;
+        float x = (float)railRect.X;
+        float y = (float)railRect.Y;
+        float w = (float)railRect.Width;
+        float h = (float)railRect.Height;
+        float r = h * 0.5f;
+
+        static void SetInk(CanvasSolidColorBrush brush, float level, float alpha) =>
+            brush.ColorHdr = new Vector4(level, level, level, Math.Clamp(alpha, 0f, 1f));
+
+        using var clipGeo = CanvasGeometry.CreateRoundedRectangle(ds, x, y, w, h, r, r);
+        using (ds.CreateLayer(1f, clipGeo))
+        {
+            // Base expanded seek bar in FP16 (matches XAML ImmersiveRail expanded colors at SDR paper white).
+            SetInk(ink, paperWhite * 0.52f, 0.25f);
+            ds.FillRectangle(x, y, w, h, ink);
+
+            float playedW = Math.Clamp(ratio, 0f, 1f) * w;
+            if (playedW > 0.5f)
+            {
+                SetInk(ink, paperWhite, 1.0f);
+                ds.FillRectangle(x, y, playedW, h, ink);
+            }
+
+            float peak = onPlayed
+                ? glowHighlight
+                : paperWhite + (glowHighlight - paperWhite) * 0.62f;
+            if (peak <= paperWhite) return;
+
+            float coreHalf = onPlayed ? 1.25f : 0.85f;
+            float feather = onPlayed ? 5.25f : 4.15f;
+            float halfW = coreHalf + feather;
+            float peakAlpha = onPlayed ? 1.0f : 0.94f;
+
+            float step = Math.Clamp(96f / Math.Max(96f, ds.Dpi), 0.25f, 1f);
+            float startX = MathF.Max(x, MathF.Floor((cursorX - halfW) / step) * step);
+            float endX = MathF.Min(x + w, MathF.Ceiling((cursorX + halfW) / step) * step);
+
+            var prevAa = ds.Antialiasing;
+            ds.Antialiasing = CanvasAntialiasing.Aliased;
+            try
+            {
+                for (float colX = startX; colX < endX - 1e-4f; colX += step)
+                {
+                    float sliceW = MathF.Min(step, endX - colX);
+                    float center = colX + sliceW * 0.5f;
+                    float dist = MathF.Abs(center - cursorX);
+                    float weight;
+                    if (dist <= coreHalf)
+                    {
+                        weight = 1.0f;
+                    }
+                    else if (dist < halfW)
+                    {
+                        float t = (dist - coreHalf) / feather;
+                        float cosine = 0.5f * (1f + MathF.Cos(MathF.PI * t));
+                        weight = MathF.Pow(cosine, 1.15f);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    float alpha = peakAlpha * weight;
+                    if (alpha <= 0.003f) continue;
+                    SetInk(ink, peak, alpha);
+                    ds.FillRectangle(colX, y, sliceW, h, ink);
+                }
+            }
+            finally
+            {
+                ds.Antialiasing = prevAa;
+            }
+        }
     }
 
     private void DrawRow(CanvasDrawingSession ds, Row row, float opacity, float level, double ms, ref bool animating)

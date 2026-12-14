@@ -90,13 +90,17 @@ public sealed class TrackLinks : UserControl
 
     private static bool HasId(string? id) => ArtistCredit.HasId(id);
 
-    private void Add(string name, Action? navigate, MenuFlyout? menu)
+    private void Add(string name, Action? navigate, MenuFlyout? menu, string? menuIconGlyph = null)
     {
         if (string.IsNullOrWhiteSpace(name)) return;
         if (menu is not null)
         {
             if (navigate is null) return;
-            var item = new MenuFlyoutItem { Text = name };
+            var item = new MenuFlyoutItem
+            {
+                Text = name,
+                Icon = string.IsNullOrEmpty(menuIconGlyph) ? null : new FontIcon { Glyph = menuIconGlyph }
+            };
             item.Click += (_, _) => navigate();
             menu.Items.Add(item);
         }
@@ -138,14 +142,14 @@ public sealed class TrackLinks : UserControl
                 var credit = credits[i];
                 if (i > 0) Add(" / ", null, menu);
                 bool available = AppServices.Artists.CanOpen(credit);
-                Add(credit.Name, available ? () => App.MainWindowInstance?.NavigateToArtist(credit.Id) : null, menu);
+                Add(credit.Name, available ? () => App.MainWindowInstance?.NavigateToArtist(credit.Id) : null, menu, "\uEA8C");
             }
         }
         if (Part == "Artists" || string.IsNullOrWhiteSpace(track.AlbumName)) return;
         if (Part != "Album" && !string.IsNullOrWhiteSpace(track.Artists)) Add(" · ", null, menu);
         Add(track.AlbumName, HasId(track.AlbumId) ? () => OpenAlbum(track)
             : (HasId(track.Id) || track.IsCloudTrack) && track.AlbumName != "未知专辑"
-                ? () => _ = ResolveAlbumAsync(track) : null, menu);
+                ? () => _ = ResolveAlbumAsync(track) : null, menu, "\uE93C");
     }
 
     private static void OpenAlbum(TrackItem track) =>

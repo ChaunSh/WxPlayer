@@ -327,8 +327,8 @@
                                   Style="{StaticResource ImmersiveUtilityToggleStyle}"
                                   ToolTipService.ToolTip="播放队列" AutomationProperties.Name="显示或隐藏播放队列">
                         <FontIcon x:Name="QueuePaneIcon"
-                                  FontFamily="{StaticResource FluentIcons}"
-                                  Glyph="{StaticResource FluentFontIconListRegular}"
+                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                  Glyph="&#xE90B;"
                                   FontSize="18" />
                     </ToggleButton>
                 </Grid>
@@ -358,8 +358,8 @@
                                       Style="{StaticResource ImmersivePillToggleStyle}"
                                       ToolTipService.ToolTip="播放队列"
                                       AutomationProperties.Name="显示或隐藏播放队列">
-                            <FontIcon FontFamily="{StaticResource FluentIcons}"
-                                      Glyph="{StaticResource FluentFontIconListRegular}"
+                            <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                      Glyph="&#xE90B;"
                                       FontSize="18" />
                         </ToggleButton>
                     </StackPanel>
@@ -396,14 +396,13 @@
                     <StackPanel Orientation="Horizontal" Spacing="8"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="0,0,10,4" Canvas.ZIndex="12">
-                        <!-- 1. Desktop Lyric (Desktop Monitor Icon) -->
+                        <!-- 1. Desktop Lyric (\uED6D) -->
                         <ToggleButton x:Name="FloatLyricToggle" Click="FloatLyricToggle_Click"
                                       Style="{StaticResource ImmersivePillToggleStyle}"
                                       ToolTipService.ToolTip="开关热词桌面歌词">
-                            <Viewbox Width="18" Height="18">
-                                <Path Fill="White"
-                                      Data="M 21,3 L 3,3 C 1.9,3 1,3.9 1,5 L 1,16 C 1,17.1 1.9,18 3,18 L 10,18 L 10,20 L 7,20 L 7,22 L 17,22 L 17,20 L 14,20 L 14,18 L 21,18 C 22.1,18 23,17.1 23,16 L 23,5 C 23,3.9 22.1,3 21,3 Z M 21,16 L 3,16 L 3,5 L 21,5 Z M 6,8.5 L 18,8.5 L 18,10.2 L 6,10.2 Z M 8,12 L 16,12 L 16,13.7 L 8,13.7 Z" />
-                            </Viewbox>
+                            <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                      Glyph="&#xED6D;"
+                                      FontSize="18" />
                         </ToggleButton>
 
                         <!-- 2. Translation (Exact LyricEase FluentFontIconTranslation "文A" glyph) -->

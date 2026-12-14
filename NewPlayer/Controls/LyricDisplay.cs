@@ -8,6 +8,7 @@ namespace NewPlayer.Controls;
 // Each window can be on a different monitor. Listen only while its HDR lyrics are in use.
 internal sealed class LyricDisplay : IDisposable
 {
+    private static readonly Dictionary<DisplayId, DisplayInformation> SharedDisplays = [];
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private DisplayInformation? _display;
     private AppWindow? _window;
@@ -17,6 +18,11 @@ internal sealed class LyricDisplay : IDisposable
     public LyricLuminance Light { get; private set; }
     public string Status { get; private set; } = "";
     public event Action? Changed;
+
+    public void Refresh()
+    {
+        if (_window is not null) SelectMonitor(true);
+    }
 
     public void Configure(WindowId id, bool enabled, int target)
     {
@@ -63,7 +69,12 @@ internal sealed class LyricDisplay : IDisposable
             if (_display == null || _monitor != monitor)
             {
                 CloseDisplay();
-                _display = DisplayInformation.CreateForDisplayId(monitor);
+                if (!SharedDisplays.TryGetValue(monitor, out var shared))
+                {
+                    shared = DisplayInformation.CreateForDisplayId(monitor);
+                    SharedDisplays[monitor] = shared;
+                }
+                _display = shared;
                 _monitor = monitor;
                 _display.AdvancedColorInfoChanged += OnColorChanged;
             }
@@ -99,8 +110,9 @@ internal sealed class LyricDisplay : IDisposable
         var display = _display;
         _display = null;
         _monitor = null;
+        // Unsubscribe only; never call DisplayInformation.Dispose() in WinAppSDK 1.7 as it
+        // races with CoreMessagingXP's internal notification sink and triggers 0xc000027b FailFast.
         try { display.AdvancedColorInfoChanged -= OnColorChanged; } catch { }
-        try { display.Dispose(); } catch { }
     }
 
     private void Detach()

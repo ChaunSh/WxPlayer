@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using NewPlayer.Services;
 
 namespace NewPlayer;
 
@@ -11,6 +12,7 @@ public static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        SparsePackageService.InitializeProcessIdentity();
         WinRT.ComWrappersSupport.InitializeComWrappers();
         if (DecideRedirection()) return;
 

@@ -37,6 +37,9 @@ public sealed partial class PlaybackDetailPage : UserControl
             DetailDurText.Text = duration;
         });
         _timeline.AttachRail(DetailRail);
+        _timeline.AttachRailHdrGlow(HdrBackdropHost, () => LyricCanvas.IsHdrActive, (active, rect, x, ratio, onPlayed) =>
+            LyricCanvas.SetSeekGlow(active, rect, x, ratio, onPlayed));
+        LyricCanvas.HdrStateChanged += () => _timeline.RefreshRailGlow();
         LyricsPaneGrid.AddHandler(PointerWheelChangedEvent, new PointerEventHandler(LyricCanvas.OnWheel), true);
         LyricCanvas.AttachHdrBackdrop(HdrBackdropHost, FluidBg);
         LyricCanvas.BindPositionProvider(() => AppServices.Playback.Position);
@@ -100,9 +103,12 @@ public sealed partial class PlaybackDetailPage : UserControl
         var st = AppServices.Settings.Settings;
         FluidBg.IsFluidEnabled = st.EnableFluidBackground;
         LyricCanvas.HdrEnabled = st.EnableHdrLyrics;
+        LyricCanvas.HdrSeekGlowEnabled = st.EnableHdrSeekGlow;
         LyricCanvas.OutputWindow = App.MainWindowInstance?.AppWindow.Id;
         LyricCanvas.HdrNits = st.HdrLyricNits;
-        LyricCanvas.UpdateDisplay();
+        LyricCanvas.HdrSeekGlowNits = st.HdrSeekGlowNits;
+        LyricCanvas.UpdateLuminance();
+        _timeline.RefreshRailGlow();
         TransToggle.IsChecked = st.ShowTranslationInPlayer;
         RomaToggle.IsChecked = st.ShowRomajiInPlayer;
         if (LyricCanvas.ShowTranslation != st.ShowTranslationInPlayer ||
@@ -131,10 +137,16 @@ public sealed partial class PlaybackDetailPage : UserControl
             if (_panes.HasSidePane) Motion.FadeIn(SidePane, 420, 24);
         }
         FluidBg.SetOverlayVisible(visible);
-        LyricCanvas.SetOverlayVisible(visible && _panes.LyricsVisible);
+        LyricCanvas.SetLyricsContentVisible(_panes.LyricsVisible);
+        LyricCanvas.SetOverlayVisible(visible);
+        _timeline.RefreshRailGlow();
     }
 
-    public void Release() => LyricCanvas.Release();
+    public void Release()
+    {
+        _timeline.ReleaseRail();
+        LyricCanvas.Release();
+    }
 
     public void UpdateProgress() => LyricCanvas.SamplePosition(_timeline.Update());
 
@@ -454,7 +466,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         LyricsOnlyUtilityBar.Visibility = lyricsOnly ? Visibility.Visible : Visibility.Collapsed;
         LyricsOnlyTransportBar.Visibility = lyricsOnly ? Visibility.Visible : Visibility.Collapsed;
         LyricsPaneIcon.Glyph = GetFluentGlyph(lyrics ? "FluentFontIconLyricsFilled" : "FluentFontIconLyricsRegular");
-        QueuePaneIcon.Glyph = GetFluentGlyph(queue ? "FluentFontIconListFilled" : "FluentFontIconListRegular");
+        QueuePaneIcon.Glyph = "\uE90B";
         string lyricTip = queue
             ? "返回歌词视图"
             : _panes.Mode switch
@@ -467,7 +479,8 @@ public sealed partial class PlaybackDetailPage : UserControl
         ToolTipService.SetToolTip(LyricsOnlyModeToggle, lyricTip);
         ToolTipService.SetToolTip(QueuePaneToggle, queue ? "收起队列" : "播放队列");
 
-        if (!lyrics && !slideLyricsRightControlsIn) LyricCanvas.SetOverlayVisible(false);
+        bool keepSdrLyricsForSlide = slideLyricsRightControlsIn && !LyricCanvas.IsHdrActive;
+        LyricCanvas.SetLyricsContentVisible(lyrics || keepSdrLyricsForSlide);
         LyricsPaneGrid.Visibility = (lyrics || slideLyricsRightControlsIn) ? Visibility.Visible : Visibility.Collapsed;
         QueuePaneGrid.Visibility = queue ? Visibility.Visible : Visibility.Collapsed;
         SidePane.Visibility = (_panes.HasSidePane || slideLyricsRightControlsIn) ? Visibility.Visible : Visibility.Collapsed;
@@ -479,20 +492,21 @@ public sealed partial class PlaybackDetailPage : UserControl
             Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(Transport, true);
             var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(Transport);
             var compositor = visual.Compositor;
-            var ease = compositor.CreateCubicBezierEasingFunction(new(0.4f, 0f), new(0.2f, 1f));
+            var slideEase = compositor.CreateCubicBezierEasingFunction(new(0.18f, 0.85f), new(0.25f, 1f));
+            var fadeEase = compositor.CreateCubicBezierEasingFunction(new(0.16f, 1f), new(0.30f, 1f));
 
             var batch = compositor.CreateScopedBatch(Microsoft.UI.Composition.CompositionBatchTypes.Animation);
             _transportSlideBatch = batch;
 
             var transAnim = compositor.CreateVector3KeyFrameAnimation();
             transAnim.InsertKeyFrame(0f, System.Numerics.Vector3.Zero);
-            transAnim.InsertKeyFrame(1f, new System.Numerics.Vector3(-slideDistance, 0f, 0f), ease);
-            transAnim.Duration = TimeSpan.FromMilliseconds(320);
+            transAnim.InsertKeyFrame(1f, new System.Numerics.Vector3(-slideDistance, 0f, 0f), slideEase);
+            transAnim.Duration = TimeSpan.FromMilliseconds(240);
 
             var fadeAnim = compositor.CreateScalarKeyFrameAnimation();
             fadeAnim.InsertKeyFrame(0f, 1f);
-            fadeAnim.InsertKeyFrame(1f, 0f, ease);
-            fadeAnim.Duration = TimeSpan.FromMilliseconds(260);
+            fadeAnim.InsertKeyFrame(1f, 0f, fadeEase);
+            fadeAnim.Duration = TimeSpan.FromMilliseconds(150);
 
             visual.StartAnimation("Translation", transAnim);
             visual.StartAnimation("Opacity", fadeAnim);
@@ -516,20 +530,21 @@ public sealed partial class PlaybackDetailPage : UserControl
             float rightDistance = MathF.Max(360f, SidePane.ActualSize.X * 0.55f + 96f);
             SidePane.IsHitTestVisible = false;
             var compositor = sv.Compositor;
-            var easeOut = compositor.CreateCubicBezierEasingFunction(new(0.4f, 0f), new(0.2f, 1f));
+            var slideEase = compositor.CreateCubicBezierEasingFunction(new(0.18f, 0.85f), new(0.25f, 1f));
+            var fadeEase = compositor.CreateCubicBezierEasingFunction(new(0.16f, 1f), new(0.30f, 1f));
 
             var batch = compositor.CreateScopedBatch(Microsoft.UI.Composition.CompositionBatchTypes.Animation);
             _sideSlideBatch = batch;
 
             var sideTrans = compositor.CreateVector3KeyFrameAnimation();
             sideTrans.InsertKeyFrame(0f, System.Numerics.Vector3.Zero);
-            sideTrans.InsertKeyFrame(1f, new System.Numerics.Vector3(rightDistance, 0f, 0f), easeOut);
-            sideTrans.Duration = TimeSpan.FromMilliseconds(320);
+            sideTrans.InsertKeyFrame(1f, new System.Numerics.Vector3(rightDistance, 0f, 0f), slideEase);
+            sideTrans.Duration = TimeSpan.FromMilliseconds(220);
 
             var sideFade = compositor.CreateScalarKeyFrameAnimation();
             sideFade.InsertKeyFrame(0f, 1f);
-            sideFade.InsertKeyFrame(1f, 0f, easeOut);
-            sideFade.Duration = TimeSpan.FromMilliseconds(260);
+            sideFade.InsertKeyFrame(1f, 0f, fadeEase);
+            sideFade.Duration = TimeSpan.FromMilliseconds(140);
 
             sv.StartAnimation("Translation", sideTrans);
             sv.StartAnimation("Opacity", sideFade);
@@ -541,7 +556,7 @@ public sealed partial class PlaybackDetailPage : UserControl
                 batch.Dispose();
                 if (!_panes.HasSidePane)
                 {
-                    LyricCanvas.SetOverlayVisible(false);
+                    LyricCanvas.SetLyricsContentVisible(_panes.LyricsVisible);
                     LyricsPaneGrid.Visibility = Visibility.Collapsed;
                     SidePane.Visibility = Visibility.Collapsed;
                     sv.Properties.InsertVector3("Translation", System.Numerics.Vector3.Zero);
@@ -558,7 +573,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         {
             Stage.UpdateLayout();
             var sideDest = new System.Numerics.Vector2(SidePane.ActualOffset.X, SidePane.ActualOffset.Y) + SidePane.ActualSize / 2;
-            Motion.SlideFrom(SidePane, sideOrigin - sideDest, 360);
+            Motion.SlideFrom(SidePane, sideOrigin - sideDest, 380);
         }
         else if (slideLyricsRightControlsIn)
         {
@@ -567,17 +582,24 @@ public sealed partial class PlaybackDetailPage : UserControl
             Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(Transport, true);
             var tv = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(Transport);
             var compositor = tv.Compositor;
-            var easeIn = compositor.CreateCubicBezierEasingFunction(new(0.16f, 1f), new(0.3f, 1f));
+            var slideEase = compositor.CreateCubicBezierEasingFunction(new(0.18f, 0.85f), new(0.25f, 1f));
+            var fadeEase = compositor.CreateCubicBezierEasingFunction(new(0.16f, 1f), new(0.30f, 1f));
+            var enterDelay = TimeSpan.FromMilliseconds(120);
+
+            tv.Properties.InsertVector3("Translation", new System.Numerics.Vector3(-leftDistance, 0f, 0f));
+            tv.Opacity = 0f;
 
             var inTrans = compositor.CreateVector3KeyFrameAnimation();
+            inTrans.DelayTime = enterDelay;
             inTrans.InsertKeyFrame(0f, new System.Numerics.Vector3(-leftDistance, 0f, 0f));
-            inTrans.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, easeIn);
-            inTrans.Duration = TimeSpan.FromMilliseconds(360);
+            inTrans.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, slideEase);
+            inTrans.Duration = TimeSpan.FromMilliseconds(380);
 
             var inFade = compositor.CreateScalarKeyFrameAnimation();
+            inFade.DelayTime = enterDelay;
             inFade.InsertKeyFrame(0f, 0f);
-            inFade.InsertKeyFrame(1f, 1f, easeIn);
-            inFade.Duration = TimeSpan.FromMilliseconds(280);
+            inFade.InsertKeyFrame(1f, 1f, fadeEase);
+            inFade.Duration = TimeSpan.FromMilliseconds(285);
 
             tv.StartAnimation("Translation", inTrans);
             tv.StartAnimation("Opacity", inFade);
@@ -590,6 +612,7 @@ public sealed partial class PlaybackDetailPage : UserControl
             Motion.SlideFrom(Transport, origin - destination, 380);
         }
         if (lyrics) LyricCanvas.SetOverlayVisible(_visible);
+        _timeline.RefreshRailGlow();
         if (queue) ShowQueue();
         if (_panes.HasSidePane && !slideOutLeft) Motion.FadeIn(queue ? QueuePaneGrid : LyricsPaneGrid, 285, 16);
     }

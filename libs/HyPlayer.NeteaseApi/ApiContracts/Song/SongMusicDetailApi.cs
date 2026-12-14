@@ -53,6 +53,7 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Song
         [JsonPropertyName("hr")] public object? HiRes { get; set; }
         [JsonPropertyName("je")] public object? JyEffect { get; set; }
         [JsonPropertyName("sk")] public object? Sky { get; set; }
+        [JsonPropertyName("sks")] public System.Text.Json.JsonElement? SkyVariants { get; set; }
         [JsonPropertyName("jm")] public object? JyMaster { get; set; }
     }
 }

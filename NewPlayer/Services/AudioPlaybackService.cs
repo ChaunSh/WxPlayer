@@ -29,9 +29,15 @@ public sealed class AudioPlaybackService : IDisposable
     private bool _isPersonalFm;
     private string _fmMode = "DEFAULT";
     private CancellationTokenSource? _loadCts;
+    private CancellationTokenSource? _qualitySwitchCts;
     private CancellationTokenSource? _preloadCts;
     private CancellationTokenSource? _stallCts;
     private TimeSpan? _previewPosition;
+    private TimeSpan? _pendingPlayerSeek;
+    private string? _currentPlayUri;
+    private string? _currentPlayTrackId;
+    private string? _currentPlayQuality;
+    private bool _currentIsLocalPreload;
     private int _plannedNextIndex = -1;
     private int _streamRetryCount;
     private bool _wantPlay;
@@ -40,7 +46,7 @@ public sealed class AudioPlaybackService : IDisposable
     private sealed record PreloadedTrack(
         string TrackId,
         string RequestedQuality,
-        string ResolvedLevel,
+        string? ResolvedLevel,
         bool IsTrial,
         string Url,
         string? LocalAudioPath);
@@ -55,6 +61,7 @@ public sealed class AudioPlaybackService : IDisposable
     public string? CurrentCoverLocalPath { get; private set; }
     public string? CurrentQualityLabel { get; private set; }
     public string? CurrentQualityFullName { get; private set; }
+    public string? CurrentActualLevel { get; private set; }
     public bool IsPersonalFmMode => _isPersonalFm;
     internal bool IsPreview => _previewPosition.HasValue;
     public bool IsExclusiveAudioActive => _settings.Settings.EnableExclusiveAudio && !_exclusiveFallbackToShared;
@@ -69,6 +76,7 @@ public sealed class AudioPlaybackService : IDisposable
             if (_disposed) return TimeSpan.Zero;
             if (_previewPosition is { } preview) return preview;
             if (_wasapi is { } w) return w.Position;
+            if (_pendingPlayerSeek is { } pendingSeek) return pendingSeek;
             try { return _player.PlaybackSession.Position; }
             catch (COMException) { return TimeSpan.Zero; } // Media Foundation can abort reads during a source change.
             catch (ObjectDisposedException) { return TimeSpan.Zero; }
@@ -119,6 +127,7 @@ public sealed class AudioPlaybackService : IDisposable
 
     public event Action<TrackItem?>? CurrentTrackChanged;
     public event Action<bool>? PlaybackStateChanged;
+    public event Action<bool>? BufferingStateChanged;
     public event Action? SeekCompleted;
     public event Action? QualityChanged;
     public event Action<ParsedLyrics>? LyricsChanged;
@@ -151,11 +160,15 @@ public sealed class AudioPlaybackService : IDisposable
         smtc.IsPreviousEnabled = true;
         smtc.ButtonPressed += Smtc_ButtonPressed;
 
+        _player.MediaOpened += (_, _) => _ui.TryEnqueue(HandleMediaOpened);
         _player.MediaEnded += (_, _) => _ui.TryEnqueue(() =>
         {
             if (!_disposed && _player.Source is not null) _ = NextAsync(autoAdvance: true);
         });
-        _player.PlaybackSession.SeekCompleted += (_, _) => SeekCompleted?.Invoke();
+        _player.PlaybackSession.SeekCompleted += (_, _) => _ui.TryEnqueue(() =>
+        {
+            if (!_disposed) SeekCompleted?.Invoke();
+        });
         _player.MediaFailed += (_, args) =>
         {
             var msg = args.ErrorMessage;
@@ -166,8 +179,12 @@ public sealed class AudioPlaybackService : IDisposable
             if (_disposed) return;
             UpdateSmtcState();
             var state = _player.PlaybackSession.PlaybackState;
-            _ui.TryEnqueue(() => HandlePlaybackStateChanged(state));
-            PlaybackStateChanged?.Invoke(IsPlaying);
+            _ui.TryEnqueue(() =>
+            {
+                if (_disposed) return;
+                HandlePlaybackStateChanged(state);
+                PlaybackStateChanged?.Invoke(IsPlaying);
+            });
         };
 
         // Restore previous queue snapshot (without auto-playing)
@@ -217,7 +234,9 @@ public sealed class AudioPlaybackService : IDisposable
         if (_wasapi is not null && CurrentTrack is not null)
         {
             _exclusiveFallbackToShared = false;
-            await LoadAndPlayCurrentAsync(resumePosition: Position, isRetry: true);
+            var pos = Position;
+            bool wasPlaying = IsPlaying;
+            await LoadAndPlayCurrentAsync(resumePosition: pos, isRetry: true, isModeSwitch: true, startPlaying: wasPlaying);
         }
     }
 
@@ -230,18 +249,19 @@ public sealed class AudioPlaybackService : IDisposable
         bool needWasapi = UseWasapiEngine;
         bool wantExclusive = _settings.Settings.EnableExclusiveAudio;
         bool wantNormalize = !wantExclusive && _settings.Settings.EnableLoudnessNormalization;
+        float targetDb = (float)_settings.Settings.LoudnessTargetDb;
 
         if (_wasapi is { } w && needWasapi && w.IsExclusive == wantExclusive)
         {
             w.NormalizeLoudness = wantNormalize;
+            w.LoudnessTargetDb = targetDb;
             return;
         }
         if (CurrentTrack is not null && (_wasapi is not null || _player.Source is not null))
         {
             var pos = Position;
             bool wasPlaying = IsPlaying;
-            await LoadAndPlayCurrentAsync(resumePosition: pos, isRetry: true);
-            if (!wasPlaying) TogglePlayPause();
+            await LoadAndPlayCurrentAsync(resumePosition: pos, isRetry: true, isModeSwitch: true, startPlaying: wasPlaying);
         }
     }
 
@@ -342,7 +362,7 @@ public sealed class AudioPlaybackService : IDisposable
         CancelStallWatch();
         ReleaseSource();
         CurrentLyrics = ParsedLyrics.Empty;
-        CurrentCoverLocalPath = CurrentQualityLabel = CurrentQualityFullName = null;
+        CurrentCoverLocalPath = CurrentQualityLabel = CurrentQualityFullName = CurrentActualLevel = null;
         LyricsChanged?.Invoke(CurrentLyrics);
         CoverReady?.Invoke(null);
         _player.SystemMediaTransportControls.DisplayUpdater.ClearAll();
@@ -405,6 +425,8 @@ public sealed class AudioPlaybackService : IDisposable
             w.Seek(target);
             return;
         }
+        if (_pendingPlayerSeek.HasValue)
+            _pendingPlayerSeek = target;
         _player.PlaybackSession.Position = target;
     }
 
@@ -530,15 +552,42 @@ public sealed class AudioPlaybackService : IDisposable
 
     public async Task ReloadCurrentWithQualityAsync(string quality)
     {
-        _settings.Settings.PreferredQuality = quality;
-        _settings.SaveSettings();
-        if (CurrentTrack is null) return;
-        var pos = Position;
-        await LoadAndPlayCurrentAsync(resumePosition: pos);
+        var track = CurrentTrack;
+        if (track is null || _disposed) return;
+        _qualitySwitchCts?.Cancel();
+        using var switching = new CancellationTokenSource();
+        _qualitySwitchCts = switching;
+        try
+        {
+            string? selectedUrl = null;
+            if (!track.IsCloudTrack)
+            {
+                var (check, url) = await _netease.RequestQualitySwitchAsync(track.Id, track.DurationMs,
+                    quality, switching.Token);
+                if (_disposed || switching.IsCancellationRequested || track != CurrentTrack) return;
+                if (!check.CanSwitch || string.IsNullOrWhiteSpace(url))
+                {
+                    PlaybackStatusMessage?.Invoke($"{AudioQualityHelper.ToChineseName(quality)} · {check.Description}，已保留当前音质");
+                    return;
+                }
+                selectedUrl = url;
+            }
+
+            _settings.Settings.PreferredQuality = quality;
+            _settings.SaveSettings();
+            _qualitySwitchCts = null;
+            await LoadAndPlayCurrentAsync(resumePosition: Position, startPlaying: _wantPlay, selectedUrl: selectedUrl);
+        }
+        catch (OperationCanceledException) when (switching.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_qualitySwitchCts, switching)) _qualitySwitchCts = null;
+        }
     }
 
     private void CancelLoad()
     {
+        _qualitySwitchCts?.Cancel();
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
@@ -616,6 +665,7 @@ public sealed class AudioPlaybackService : IDisposable
 
     private void ReleaseSource()
     {
+        _pendingPlayerSeek = null;
         if (_wasapi is { } w)
         {
             _wasapi = null;
@@ -625,6 +675,29 @@ public sealed class AudioPlaybackService : IDisposable
         _player.Pause();
         _player.Source = null;
         (source as IDisposable)?.Dispose();
+    }
+
+    private void HandleMediaOpened()
+    {
+        if (_disposed || _wasapi is not null) return;
+        if (_pendingPlayerSeek is { } seekPos)
+        {
+            _pendingPlayerSeek = null;
+            try
+            {
+                if (seekPos.TotalMilliseconds > 500)
+                    _player.PlaybackSession.Position = seekPos;
+            }
+            catch { }
+            SeekCompleted?.Invoke();
+        }
+        if (_wantPlay)
+        {
+            try { _player.Play(); } catch { }
+            SchedulePreloadNext();
+        }
+        UpdateSmtcState();
+        PlaybackStateChanged?.Invoke(IsPlaying);
     }
 
     // Restore artwork and lyrics without starting playback or recording a history entry.
@@ -741,17 +814,22 @@ public sealed class AudioPlaybackService : IDisposable
         }
     }
 
-    private async Task LoadAndPlayCurrentAsync(TimeSpan? resumePosition = null, bool isRetry = false)
+    private async Task LoadAndPlayCurrentAsync(TimeSpan? resumePosition = null, bool isRetry = false,
+        bool isModeSwitch = false, bool startPlaying = true, string? selectedUrl = null)
     {
         var track = CurrentTrack;
         if (track is null) return;
 
         _previewPosition = null;
-        _wantPlay = true;
+        _wantPlay = startPlaying;
         if (!isRetry)
         {
             _streamRetryCount = 0;
             _plannedNextIndex = -1;
+            _currentPlayUri = null;
+            _currentPlayTrackId = null;
+            _currentPlayQuality = null;
+            _currentIsLocalPreload = false;
         }
         CancelLoad();
         CancelPreload();
@@ -783,7 +861,21 @@ public sealed class AudioPlaybackService : IDisposable
         bool isTrial = false;
         bool isLocalPreload = false;
 
-        if (!isRetry)
+        if (selectedUrl is not null)
+        {
+            // The fresh switch request already verified this exact level. Reuse its URL once.
+            playUri = selectedUrl;
+            resolvedLevel = preferredQuality;
+        }
+        else if (isModeSwitch && !string.IsNullOrWhiteSpace(_currentPlayUri) &&
+            _currentPlayTrackId == track.Id &&
+            string.Equals(_currentPlayQuality, preferredQuality, StringComparison.OrdinalIgnoreCase))
+        {
+            playUri = _currentPlayUri;
+            resolvedLevel = CurrentActualLevel;
+            isLocalPreload = _currentIsLocalPreload;
+        }
+        else if (!isRetry)
         {
             var pre = _preloaded;
             if (pre is not null && pre.TrackId == track.Id &&
@@ -824,24 +916,39 @@ public sealed class AudioPlaybackService : IDisposable
                 return;
             }
             playUri = result.url;
-            resolvedLevel = result.actualLevel ?? preferredQuality;
+            resolvedLevel = result.actualLevel;
             isTrial = result.trial;
         }
 
-        resolvedLevel ??= preferredQuality;
-        CurrentQualityLabel = AudioQualityHelper.ToShortBadge(resolvedLevel, isTrial);
-        CurrentQualityFullName = isTrial
-            ? $"{AudioQualityHelper.ToChineseName(resolvedLevel)} (试听)"
-            : AudioQualityHelper.ToChineseName(resolvedLevel);
-        QualityChanged?.Invoke();
+        _currentPlayUri = playUri;
+        _currentPlayTrackId = track.Id;
+        _currentPlayQuality = preferredQuality;
+        _currentIsLocalPreload = isLocalPreload;
+
+        if (!isModeSwitch || string.IsNullOrWhiteSpace(CurrentQualityLabel))
+        {
+            CurrentActualLevel = resolvedLevel;
+            CurrentQualityLabel = string.IsNullOrWhiteSpace(resolvedLevel)
+                ? (isTrial ? "试听" : "未知")
+                : AudioQualityHelper.ToShortBadge(resolvedLevel, isTrial);
+            CurrentQualityFullName = string.IsNullOrWhiteSpace(resolvedLevel)
+                ? (isTrial ? "未知音质 (试听)" : "未知音质")
+                : (isTrial
+                    ? $"{AudioQualityHelper.ToChineseName(resolvedLevel)} (试听)"
+                    : AudioQualityHelper.ToChineseName(resolvedLevel));
+            QualityChanged?.Invoke();
+        }
+        if (!isModeSwitch)
+            _netease.PrefetchSongQualityReport(track.Id, track.DurationMs);
 
         try
         {
-            int bufferSeconds = isLocalPreload ? 0 : Math.Clamp(_settings.Settings.AudioBufferSeconds, 0, 10);
+            int bufferSeconds = (isLocalPreload || isModeSwitch) ? 0 : Math.Clamp(_settings.Settings.AudioBufferSeconds, 0, 10);
             if (UseWasapiEngine)
             {
                 bool exclusive = _settings.Settings.EnableExclusiveAudio && !_exclusiveFallbackToShared;
                 bool normalize = !exclusive && _settings.Settings.EnableLoudnessNormalization;
+                float targetDb = (float)_settings.Settings.LoudnessTargetDb;
                 var engine = new WasapiAudioEngine();
                 engine.Ended += () => _ui.TryEnqueue(() =>
                 {
@@ -859,6 +966,12 @@ public sealed class AudioPlaybackService : IDisposable
                     PlaybackStateChanged?.Invoke(playing);
                     if (playing) SchedulePreloadNext();
                 });
+                engine.BufferingChanged += buffering => _ui.TryEnqueue(() =>
+                {
+                    if (_disposed || _wasapi != engine) return;
+                    UpdateSmtcState();
+                    BufferingStateChanged?.Invoke(buffering);
+                });
                 engine.Failed += msg => _ui.TryEnqueue(() =>
                 {
                     if (_disposed || _wasapi != engine) return;
@@ -867,7 +980,7 @@ public sealed class AudioPlaybackService : IDisposable
                         _exclusiveFallbackToShared = true;
                         ExclusiveAudioStateChanged?.Invoke(false);
                         PlaybackStatusMessage?.Invoke($"音频独占模式启动失败（{msg}），已自动回退到共享模式。");
-                        _ = LoadAndPlayCurrentAsync(resumePosition: Position, isRetry: true);
+                        _ = LoadAndPlayCurrentAsync(resumePosition: Position, isRetry: true, isModeSwitch: true, startPlaying: _wantPlay);
                     }
                     else
                     {
@@ -877,12 +990,12 @@ public sealed class AudioPlaybackService : IDisposable
                 _wasapi = engine;
                 UpdateSmtcMetadata(track, CurrentCoverLocalPath);
                 engine.Start(playUri, _settings.Settings.AudioDeviceId, exclusive, normalize,
-                    exclusive ? 1.0f : (float)_player.Volume, resumePosition, bufferSeconds);
+                    exclusive ? 1.0f : (float)_player.Volume, resumePosition, bufferSeconds, targetDb, startPlaying);
                 return;
             }
 
             var source = MediaSource.CreateFromUri(new Uri(playUri));
-            if (bufferSeconds > 0)
+            if (bufferSeconds > 0 || resumePosition is { TotalMilliseconds: > 500 })
             {
                 await source.OpenAsync().AsTask(token);
                 if (token.IsCancellationRequested || track != CurrentTrack)
@@ -891,18 +1004,29 @@ public sealed class AudioPlaybackService : IDisposable
                     return;
                 }
             }
+            if (resumePosition is { TotalMilliseconds: > 500 } pos)
+                _pendingPlayerSeek = pos;
             _player.Source = source;
             UpdateSmtcMetadata(track, CurrentCoverLocalPath);
-            if (resumePosition is { TotalMilliseconds: > 500 } pos)
-                _player.PlaybackSession.Position = pos;
             if (bufferSeconds > 0)
             {
                 _player.Pause();
                 await WaitForInitialBufferAsync(bufferSeconds, token);
                 if (token.IsCancellationRequested || track != CurrentTrack || !_wantPlay) return;
             }
-            _player.Play();
-            SchedulePreloadNext();
+            if (startPlaying)
+            {
+                if (!_pendingPlayerSeek.HasValue)
+                {
+                    _player.Play();
+                    SchedulePreloadNext();
+                }
+            }
+            else
+            {
+                _player.Pause();
+                PlaybackStateChanged?.Invoke(false);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
@@ -948,15 +1072,18 @@ public sealed class AudioPlaybackService : IDisposable
         {
             _streamRetryCount = 0;
             CancelStallWatch();
+            BufferingStateChanged?.Invoke(false);
             SchedulePreloadNext();
             return;
         }
         if (state is MediaPlaybackState.Buffering or MediaPlaybackState.Opening && _wantPlay)
         {
+            BufferingStateChanged?.Invoke(true);
             StartStallWatch();
         }
         else
         {
+            BufferingStateChanged?.Invoke(false);
             CancelStallWatch();
         }
     }
@@ -1027,9 +1154,11 @@ public sealed class AudioPlaybackService : IDisposable
         catch { return; }
         if (_disposed || token.IsCancellationRequested || string.IsNullOrWhiteSpace(result.url)) return;
 
-        string resolvedLevel = result.actualLevel ?? preferredQuality;
+        string? resolvedLevel = result.actualLevel;
         _preloaded = new PreloadedTrack(nextTrack.Id, preferredQuality, resolvedLevel, result.isTrial, result.url, null);
 
+        // Never persist a fallback or preview under the name of a higher tier.
+        if (!SongQualityCheck.CanPersist(preferredQuality, resolvedLevel, result.isTrial)) return;
         var localPath = await _cache.PreloadAudioAsync(nextTrack.Id, preferredQuality, result.url, token);
         if (_disposed || token.IsCancellationRequested || string.IsNullOrWhiteSpace(localPath)) return;
         _preloaded = new PreloadedTrack(nextTrack.Id, preferredQuality, resolvedLevel, result.isTrial, result.url, localPath);

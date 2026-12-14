@@ -22,6 +22,8 @@ public sealed class TrayAndHotkeyService : IDisposable
 
     private const uint MOD_ALT = 0x0001;
     private const uint MOD_CONTROL = 0x0002;
+    private const uint MOD_SHIFT = 0x0004;
+    private const uint MOD_WIN = 0x0008;
     private const uint MOD_NOREPEAT = 0x4000;
 
     private const int HK_PLAY_PAUSE = 9001;
@@ -45,6 +47,7 @@ public sealed class TrayAndHotkeyService : IDisposable
     private WndProcDelegate? _wndProcDelegate;
     private bool _trayAdded;
     private bool _hotkeysRegistered;
+    private NewPlayer.Models.HotkeySettings _hotkeys = new();
 
     public event Action? ShowMainWindowRequested;
     public event Action? PlayPauseRequested;
@@ -57,7 +60,7 @@ public sealed class TrayAndHotkeyService : IDisposable
     public Func<bool>? IsDesktopLyricLockedQuery { get; set; }
     public Func<bool>? IsDesktopLyricEnabledQuery { get; set; }
 
-    public void Attach(nint hwnd, string iconPath, bool enableHotkeys)
+    public void Attach(nint hwnd, string iconPath, bool enableHotkeys, NewPlayer.Models.HotkeySettings? hotkeys = null)
     {
         _hwnd = hwnd;
         _wndProcDelegate = CustomWndProc;
@@ -69,25 +72,35 @@ public sealed class TrayAndHotkeyService : IDisposable
             : LoadIconW(0, 32512);
 
         AddTrayIcon();
-        SetGlobalHotkeysEnabled(enableHotkeys);
+        ApplyHotkeys(enableHotkeys, hotkeys);
     }
 
-    public void SetGlobalHotkeysEnabled(bool enabled)
+    public void SetGlobalHotkeysEnabled(bool enabled) => ApplyHotkeys(enabled, _hotkeys);
+
+    public List<string> ApplyHotkeys(bool enabled, NewPlayer.Models.HotkeySettings? hotkeys)
     {
-        if (_hwnd == 0) return;
-        if (enabled && !_hotkeysRegistered)
+        var failed = new List<string>();
+        _hotkeys = hotkeys ?? new NewPlayer.Models.HotkeySettings();
+        if (_hwnd == 0) return failed;
+
+        UnregisterAllHotkeys();
+        if (!enabled) return failed;
+
+        void TryReg(int id, string? spec, string label)
         {
-            RegisterHotKey(_hwnd, HK_PLAY_PAUSE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x50);   // Ctrl+Alt+P
-            RegisterHotKey(_hwnd, HK_NEXT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x27);         // Ctrl+Alt+Right
-            RegisterHotKey(_hwnd, HK_PREV, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x25);         // Ctrl+Alt+Left
-            RegisterHotKey(_hwnd, HK_TOGGLE_LYRIC, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44); // Ctrl+Alt+D
-            RegisterHotKey(_hwnd, HK_LOCK_LYRIC, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4C);   // Ctrl+Alt+L
-            _hotkeysRegistered = true;
+            if (string.IsNullOrWhiteSpace(spec)) return;
+            if (!NewPlayer.Models.HotkeySettings.TryParse(spec, out uint mods, out uint vk)) return;
+            if (!RegisterHotKey(_hwnd, id, mods | MOD_NOREPEAT, vk))
+                failed.Add($"{label} ({NewPlayer.Models.HotkeySettings.ToDisplayLabel(spec)})");
         }
-        else if (!enabled && _hotkeysRegistered)
-        {
-            UnregisterAllHotkeys();
-        }
+
+        TryReg(HK_PLAY_PAUSE, _hotkeys.PlayPause, "播放/暂停");
+        TryReg(HK_NEXT, _hotkeys.NextTrack, "下一首");
+        TryReg(HK_PREV, _hotkeys.PrevTrack, "上一首");
+        TryReg(HK_TOGGLE_LYRIC, _hotkeys.ToggleDesktopLyric, "显示/隐藏桌面歌词");
+        TryReg(HK_LOCK_LYRIC, _hotkeys.ToggleLockDesktopLyric, "锁定/解锁桌面歌词");
+        _hotkeysRegistered = true;
+        return failed;
     }
 
     private void AddTrayIcon()
@@ -114,13 +127,16 @@ public sealed class TrayAndHotkeyService : IDisposable
             bool lyricOn = IsDesktopLyricEnabledQuery?.Invoke() == true;
             bool lyricLocked = IsDesktopLyricLockedQuery?.Invoke() == true;
 
+            static string Suffix(string? spec) =>
+                string.IsNullOrWhiteSpace(spec) ? string.Empty : $" ({NewPlayer.Models.HotkeySettings.ToDisplayLabel(spec)})";
+
             AppendMenuW(hMenu, 0, CMD_SHOW, "显示主窗口");
             AppendMenuW(hMenu, 0x0800 /* MF_SEPARATOR */, 0, string.Empty);
-            AppendMenuW(hMenu, 0, CMD_PLAY_PAUSE, "播放 / 暂停 (Ctrl+Alt+P)");
-            AppendMenuW(hMenu, 0, CMD_NEXT, "下一首 (Ctrl+Alt+→)");
+            AppendMenuW(hMenu, 0, CMD_PLAY_PAUSE, $"播放 / 暂停{Suffix(_hotkeys.PlayPause)}");
+            AppendMenuW(hMenu, 0, CMD_NEXT, $"下一首{Suffix(_hotkeys.NextTrack)}");
             AppendMenuW(hMenu, 0x0800, 0, string.Empty);
-            AppendMenuW(hMenu, 0, CMD_TOGGLE_LYRIC, lyricOn ? "隐藏桌面歌词 (Ctrl+Alt+D)" : "显示桌面歌词 (Ctrl+Alt+D)");
-            AppendMenuW(hMenu, 0, CMD_LOCK_LYRIC, lyricLocked ? "解锁桌面歌词 (Ctrl+Alt+L)" : "锁定桌面歌词 (Ctrl+Alt+L)");
+            AppendMenuW(hMenu, 0, CMD_TOGGLE_LYRIC, (lyricOn ? "隐藏桌面歌词" : "显示桌面歌词") + Suffix(_hotkeys.ToggleDesktopLyric));
+            AppendMenuW(hMenu, 0, CMD_LOCK_LYRIC, (lyricLocked ? "解锁桌面歌词" : "锁定桌面歌词") + Suffix(_hotkeys.ToggleLockDesktopLyric));
             AppendMenuW(hMenu, 0x0800, 0, string.Empty);
             AppendMenuW(hMenu, 0, CMD_EXIT, "退出 WxPlayer");
 

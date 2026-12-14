@@ -19,6 +19,7 @@ public sealed partial class SettingsPage : Page
 {
     private const string FollowMainFontLabel = "（跟随主要字体）";
     private bool _loading;
+    private Button? _capturingHotkeyBtn;
     private readonly LyricDisplay _hdrDisplay = new();
     private LyricSwapChain? _preview;
 
@@ -118,15 +119,34 @@ public sealed partial class SettingsPage : Page
             if (s.EnableExclusiveAudio && s.EnableLoudnessNormalization)
                 s.EnableLoudnessNormalization = false;
             SwLoudnessNorm.IsOn = s.EnableLoudnessNormalization;
+            int loudnessDb = Math.Clamp((int)Math.Round(s.LoudnessTargetDb), -24, -6);
+            LoudnessTargetSlider.Value = loudnessDb;
+            LoudnessTargetText.Text = $"{loudnessDb} dBFS";
+            LoudnessTargetRow.Visibility = s.EnableLoudnessNormalization ? Visibility.Visible : Visibility.Collapsed;
             SwExclusiveAudio.IsOn = s.EnableExclusiveAudio;
+            int cacheLimitMb = Math.Clamp(s.DiskCacheLimitMb, 64, 4096);
+            DiskCacheLimitSlider.Value = cacheLimitMb;
+            DiskCacheLimitText.Text = FormatCacheLimitMb(cacheLimitMb);
+            int infoBarSec = Math.Clamp(s.InfoBarDurationSeconds, 1, 10);
+            InfoBarDurationSlider.Value = infoBarSec;
+            InfoBarDurationText.Text = $"{infoBarSec} 秒";
             HdrLyricsToggle.IsOn = s.EnableHdrLyrics;
+            HdrSeekGlowToggle.IsOn = s.EnableHdrSeekGlow;
             int hdrNits = Math.Clamp(s.HdrLyricNits, 100, 2000);
             HdrNitsSlider.Value = hdrNits;
             HdrNitsText.Text = $"{hdrNits} 尼特";
+            int glowNits = Math.Clamp(s.HdrSeekGlowNits, 100, 2000);
+            HdrSeekGlowNitsSlider.Value = glowNits;
+            HdrSeekGlowNitsText.Text = $"{glowNits} 尼特";
             HdrNitsRow.Visibility = s.EnableHdrLyrics ? Visibility.Visible : Visibility.Collapsed;
+            HdrSeekGlowRow.Visibility = s.EnableHdrLyrics ? Visibility.Visible : Visibility.Collapsed;
+            HdrSeekGlowNitsRow.Visibility = s.EnableHdrLyrics && s.EnableHdrSeekGlow ? Visibility.Visible : Visibility.Collapsed;
             RefreshHdrPreview();
             SwMinToTray.IsOn = s.MinimizeToTrayOnClose;
             SwGlobalHotkeys.IsOn = s.EnableGlobalHotkeys;
+            SyncHotkeyButtons();
+            SwTaskbarBadge.IsOn = s.EnableTaskbarBadge;
+            RefreshTaskbarBadgeStatus();
 
             var devices = await AudioPlaybackService.GetOutputDevicesAsync();
             AudioDeviceCombo.ItemsSource = devices;
@@ -352,10 +372,14 @@ public sealed partial class SettingsPage : Page
 
     private static string FormatBufferSeconds(int sec) => sec <= 0 ? "关闭" : $"{sec} 秒";
 
+    private static string FormatCacheLimitMb(int mb) =>
+        mb >= 1024 ? $"{mb / 1024.0:0.##} GB" : $"{mb} MB";
+
     private void RefreshCacheSizeText()
     {
         double mb = AppServices.Cache.GetTotalCacheBytes() / (1024.0 * 1024.0);
-        CacheSizeText.Text = $"已缓存 {mb:F2} MB（上限 {AppServices.Settings.Settings.DiskCacheLimitMb} MB）";
+        int limitMb = Math.Clamp(AppServices.Settings.Settings.DiskCacheLimitMb, 64, 4096);
+        CacheSizeText.Text = $"已缓存 {mb:F2} MB（上限 {FormatCacheLimitMb(limitMb)}）";
     }
 
     private void RefreshMemoryUsageText()
@@ -557,8 +581,30 @@ public sealed partial class SettingsPage : Page
     {
         if (_loading || !IsLoaded) return;
         HdrNitsRow.Visibility = HdrLyricsToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        HdrSeekGlowRow.Visibility = HdrLyricsToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        HdrSeekGlowNitsRow.Visibility = HdrLyricsToggle.IsOn && HdrSeekGlowToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         AppServices.Settings.Settings.EnableHdrLyrics = HdrLyricsToggle.IsOn;
         RefreshHdrPreview();
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void HdrSeekGlowToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || !IsLoaded) return;
+        HdrSeekGlowNitsRow.Visibility = HdrLyricsToggle.IsOn && HdrSeekGlowToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        AppServices.Settings.Settings.EnableHdrSeekGlow = HdrSeekGlowToggle.IsOn;
+        AppServices.Settings.SaveSettings();
+    }
+
+    private void HdrSeekGlowNitsSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        int nits = Math.Clamp((int)Math.Round(e.NewValue), 100, 2000);
+        if (HdrSeekGlowNitsText is not null)
+            HdrSeekGlowNitsText.Text = $"{nits} 尼特";
+        if (_loading || !IsLoaded) return;
+        var settings = AppServices.Settings.Settings;
+        if (settings.HdrSeekGlowNits == nits) return;
+        settings.HdrSeekGlowNits = nits;
         AppServices.Settings.SaveSettings();
     }
 
@@ -619,8 +665,48 @@ public sealed partial class SettingsPage : Page
         var s = AppServices.Settings.Settings;
         s.EnableLoudnessNormalization = SwLoudnessNorm.IsOn;
         s.EnableExclusiveAudio = SwExclusiveAudio.IsOn;
+        LoudnessTargetRow.Visibility = s.EnableLoudnessNormalization ? Visibility.Visible : Visibility.Collapsed;
         AppServices.Settings.SaveSettings();
         await AppServices.Playback.ApplyAudioProcessingSettingsAsync();
+    }
+
+    private async void LoudnessTargetSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        int db = Math.Clamp((int)Math.Round(e.NewValue), -24, -6);
+        if (LoudnessTargetText is not null)
+            LoudnessTargetText.Text = $"{db} dBFS";
+        if (_loading || !IsLoaded) return;
+        var s = AppServices.Settings.Settings;
+        if (Math.Abs(s.LoudnessTargetDb - db) < 0.01) return;
+        s.LoudnessTargetDb = db;
+        AppServices.Settings.SaveSettings();
+        await AppServices.Playback.ApplyAudioProcessingSettingsAsync();
+    }
+
+    private void DiskCacheLimitSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        int mb = Math.Clamp((int)Math.Round(e.NewValue), 64, 4096);
+        if (DiskCacheLimitText is not null)
+            DiskCacheLimitText.Text = FormatCacheLimitMb(mb);
+        if (_loading || !IsLoaded) return;
+        var s = AppServices.Settings.Settings;
+        if (s.DiskCacheLimitMb == mb) return;
+        s.DiskCacheLimitMb = mb;
+        AppServices.Settings.SaveSettings();
+        RefreshCacheSizeText();
+        AppServices.Cache.ApplySizeLimit();
+    }
+
+    private void InfoBarDurationSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        int sec = Math.Clamp((int)Math.Round(e.NewValue), 1, 10);
+        if (InfoBarDurationText is not null)
+            InfoBarDurationText.Text = $"{sec} 秒";
+        if (_loading || !IsLoaded) return;
+        var s = AppServices.Settings.Settings;
+        if (s.InfoBarDurationSeconds == sec) return;
+        s.InfoBarDurationSeconds = sec;
+        AppServices.Settings.SaveSettings();
     }
 
     private void GeneralToggle_Toggled(object sender, RoutedEventArgs e)
@@ -630,7 +716,189 @@ public sealed partial class SettingsPage : Page
         s.EnableFluidBackground = SwFluidBg.IsOn;
         s.MinimizeToTrayOnClose = SwMinToTray.IsOn;
         s.EnableGlobalHotkeys = SwGlobalHotkeys.IsOn;
+        s.EnableTaskbarBadge = SwTaskbarBadge.IsOn;
+        SyncHotkeyButtons();
         AppServices.Settings.SaveSettings();
+    }
+
+    private void SyncHotkeyButtons()
+    {
+        var s = AppServices.Settings.Settings;
+        s.Hotkeys ??= new HotkeySettings();
+        if (HotkeysConfigPanel is not null)
+            HotkeysConfigPanel.Visibility = s.EnableGlobalHotkeys ? Visibility.Visible : Visibility.Collapsed;
+        if (ResetHotkeysBtn is not null)
+            ResetHotkeysBtn.Visibility = s.EnableGlobalHotkeys ? Visibility.Visible : Visibility.Collapsed;
+        if (HkPlayPauseBtn is not null) HkPlayPauseBtn.Content = HotkeySettings.ToDisplayLabel(s.Hotkeys.PlayPause);
+        if (HkNextBtn is not null) HkNextBtn.Content = HotkeySettings.ToDisplayLabel(s.Hotkeys.NextTrack);
+        if (HkPrevBtn is not null) HkPrevBtn.Content = HotkeySettings.ToDisplayLabel(s.Hotkeys.PrevTrack);
+        if (HkToggleLyricBtn is not null) HkToggleLyricBtn.Content = HotkeySettings.ToDisplayLabel(s.Hotkeys.ToggleDesktopLyric);
+        if (HkLockLyricBtn is not null) HkLockLyricBtn.Content = HotkeySettings.ToDisplayLabel(s.Hotkeys.ToggleLockDesktopLyric);
+    }
+
+    private void HotkeyCaptureBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn) return;
+        if (_capturingHotkeyBtn == btn)
+        {
+            _capturingHotkeyBtn = null;
+            SyncHotkeyButtons();
+            return;
+        }
+        _capturingHotkeyBtn = btn;
+        SyncHotkeyButtons();
+        btn.Content = "请按下新快捷键…";
+        btn.Focus(FocusState.Programmatic);
+    }
+
+    private void HotkeyCaptureBtn_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(_capturingHotkeyBtn, sender))
+        {
+            _capturingHotkeyBtn = null;
+            SyncHotkeyButtons();
+        }
+    }
+
+    private void HotkeyCaptureBtn_PreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (!ReferenceEquals(_capturingHotkeyBtn, sender) || sender is not Button btn) return;
+        e.Handled = true;
+        var key = e.Key;
+
+        if (key is Windows.System.VirtualKey.Control or Windows.System.VirtualKey.LeftControl or Windows.System.VirtualKey.RightControl
+            or Windows.System.VirtualKey.Menu or Windows.System.VirtualKey.LeftMenu or Windows.System.VirtualKey.RightMenu
+            or Windows.System.VirtualKey.Shift or Windows.System.VirtualKey.LeftShift or Windows.System.VirtualKey.RightShift
+            or Windows.System.VirtualKey.LeftWindows or Windows.System.VirtualKey.RightWindows)
+            return;
+
+        if (key == Windows.System.VirtualKey.Escape)
+        {
+            _capturingHotkeyBtn = null;
+            SyncHotkeyButtons();
+            return;
+        }
+
+        string newSpec;
+        if (key == Windows.System.VirtualKey.Back)
+        {
+            newSpec = string.Empty;
+        }
+        else
+        {
+            var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            var alt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+            string? keyName = VirtualKeyToToken(key);
+            if (string.IsNullOrEmpty(keyName))
+            {
+                App.MainWindowInstance?.ShowToast("暂不支持该按键作为全局快捷键。", InfoBarSeverity.Warning);
+                return;
+            }
+            if (!ctrl && !alt && !shift && !keyName.StartsWith("F", StringComparison.Ordinal))
+            {
+                App.MainWindowInstance?.ShowToast("请至少配合 Ctrl、Alt 或 Shift 使用（或使用 F1~F12）。", InfoBarSeverity.Warning);
+                return;
+            }
+
+            var parts = new List<string>(4);
+            if (ctrl) parts.Add("Ctrl");
+            if (alt) parts.Add("Alt");
+            if (shift) parts.Add("Shift");
+            parts.Add(keyName);
+            newSpec = string.Join("+", parts);
+        }
+
+        var hk = AppServices.Settings.Settings.Hotkeys ??= new HotkeySettings();
+        switch (btn.Tag as string)
+        {
+            case "PlayPause": hk.PlayPause = newSpec; break;
+            case "NextTrack": hk.NextTrack = newSpec; break;
+            case "PrevTrack": hk.PrevTrack = newSpec; break;
+            case "ToggleDesktopLyric": hk.ToggleDesktopLyric = newSpec; break;
+            case "ToggleLockDesktopLyric": hk.ToggleLockDesktopLyric = newSpec; break;
+        }
+
+        _capturingHotkeyBtn = null;
+        SyncHotkeyButtons();
+        AppServices.Settings.SaveSettings();
+        var failed = AppServices.Tray.ApplyHotkeys(AppServices.Settings.Settings.EnableGlobalHotkeys, hk);
+        if (failed.Count > 0)
+            App.MainWindowInstance?.ShowToast($"快捷键注册冲突：{string.Join("、", failed)}", InfoBarSeverity.Warning);
+        else
+            App.MainWindowInstance?.ShowToast(string.IsNullOrEmpty(newSpec) ? "已清除该快捷键。" : $"快捷键已更新为 {HotkeySettings.ToDisplayLabel(newSpec)}。", InfoBarSeverity.Success);
+    }
+
+    private void ResetHotkeysBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _capturingHotkeyBtn = null;
+        var hk = AppServices.Settings.Settings.Hotkeys ??= new HotkeySettings();
+        hk.ResetDefaults();
+        SyncHotkeyButtons();
+        AppServices.Settings.SaveSettings();
+        var failed = AppServices.Tray.ApplyHotkeys(AppServices.Settings.Settings.EnableGlobalHotkeys, hk);
+        if (failed.Count > 0)
+            App.MainWindowInstance?.ShowToast($"已恢复默认快捷键，但部分键位被其他程序占用：{string.Join("、", failed)}", InfoBarSeverity.Warning);
+        else
+            App.MainWindowInstance?.ShowToast("已恢复默认全局快捷键。", InfoBarSeverity.Success);
+    }
+
+    private static string? VirtualKeyToToken(Windows.System.VirtualKey key)
+    {
+        if (key is >= Windows.System.VirtualKey.A and <= Windows.System.VirtualKey.Z)
+            return key.ToString();
+        if (key is >= Windows.System.VirtualKey.Number0 and <= Windows.System.VirtualKey.Number9)
+            return ((char)('0' + (key - Windows.System.VirtualKey.Number0))).ToString();
+        if (key is >= Windows.System.VirtualKey.F1 and <= Windows.System.VirtualKey.F12)
+            return key.ToString();
+        return key switch
+        {
+            Windows.System.VirtualKey.Left => "Left",
+            Windows.System.VirtualKey.Right => "Right",
+            Windows.System.VirtualKey.Up => "Up",
+            Windows.System.VirtualKey.Down => "Down",
+            Windows.System.VirtualKey.Space => "Space",
+            Windows.System.VirtualKey.Home => "Home",
+            Windows.System.VirtualKey.End => "End",
+            Windows.System.VirtualKey.PageUp => "PageUp",
+            Windows.System.VirtualKey.PageDown => "PageDown",
+            Windows.System.VirtualKey.Insert => "Insert",
+            Windows.System.VirtualKey.Delete => "Delete",
+            _ => null
+        };
+    }
+
+    private void RefreshTaskbarBadgeStatus()
+    {
+        if (TaskbarBadgeStatusText is null || RetrySparseBtn is null) return;
+        TaskbarBadgeStatusText.Text = SparsePackageService.GetStatusDescription();
+        RetrySparseBtn.Content = SparsePackageService.NeedsCertTrust ? "信任证书并注册" : "重新注册";
+        RetrySparseBtn.Visibility = !SparsePackageService.HasPackageIdentity &&
+                                    SparsePackageService.State == SparseRegistrationState.Failed
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void RetrySparseBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RetrySparseBtn.IsEnabled = false;
+        try
+        {
+            bool ok = SparsePackageService.NeedsCertTrust
+                ? await SparsePackageService.InstallCertAndRegisterAsync()
+                : await SparsePackageService.EnsureRegisteredAsync();
+            RefreshTaskbarBadgeStatus();
+            App.MainWindowInstance?.ShowToast(
+                ok ? "稀疏包注册成功，重启应用后即可显示原生任务栏徽章。" : SparsePackageService.GetStatusDescription(),
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            RetrySparseBtn.IsEnabled = true;
+        }
     }
 
     private async void AudioDeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

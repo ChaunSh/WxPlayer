@@ -100,7 +100,7 @@ public sealed class DiskCacheService
 
     public string? GetPreloadedAudioPath(string songId, string quality)
     {
-        var prefix = $"{Sanitize(songId)}_{Sanitize(quality)}.";
+        var prefix = $"v3_{Sanitize(songId)}_{Sanitize(quality)}.";
         if (!Directory.Exists(PreloadDir)) return null;
         try
         {
@@ -130,7 +130,7 @@ public sealed class DiskCacheService
             var pathExt = Path.GetExtension(uri.AbsolutePath);
             if (!string.IsNullOrWhiteSpace(pathExt) && pathExt.Length <= 6) ext = pathExt.ToLowerInvariant();
         }
-        var target = Path.Combine(PreloadDir, $"{Sanitize(songId)}_{Sanitize(quality)}{ext}");
+        var target = Path.Combine(PreloadDir, $"v3_{Sanitize(songId)}_{Sanitize(quality)}{ext}");
         var temporary = Path.Combine(PreloadDir, $"{Path.GetRandomFileName()}.part");
         try
         {
@@ -203,6 +203,8 @@ public sealed class DiskCacheService
         }
     }
 
+    public void ApplySizeLimit() => ScheduleSizeCheck();
+
     private void ScheduleSizeCheck()
     {
         if (Interlocked.Increment(ref _pendingChecks) != 1) return;
@@ -226,11 +228,11 @@ public sealed class DiskCacheService
             long limitBytes = Math.Max(32, _settings.Settings.DiskCacheLimitMb) * 1024L * 1024L;
             if (GetTotalCacheBytes() <= limitBytes) return;
             var files = new List<FileInfo>();
-            foreach (var dir in new[] { CoversDir, LyricsDir })
+            foreach (var dir in new[] { CoversDir, LyricsDir, PreloadDir })
             {
                 if (Directory.Exists(dir))
                     files.AddRange(new DirectoryInfo(dir).EnumerateFiles()
-                        .Where(f => f.Extension is ".img" or ".json"));
+                        .Where(f => !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)));
             }
 
             long total = files.Sum(f => f.Length);

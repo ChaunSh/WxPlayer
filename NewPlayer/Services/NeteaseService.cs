@@ -31,6 +31,8 @@ public sealed class NeteaseService
     private HttpClient _uploadClient = null!;
     private string? _currentProxy;
     private readonly SemaphoreSlim _anonGate = new(1, 1);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<SongQualityReport>> _qualityReportCache = new(StringComparer.Ordinal);
+    private int _sessionVersion;
 
     public UserProfileInfo? CurrentUser { get; private set; }
     public HashSet<string> LikedSongIds { get; } = new(StringComparer.Ordinal);
@@ -181,23 +183,27 @@ public sealed class NeteaseService
         PersistCookies();
         if (res.IsSuccess && res.Value?.Profile is { UserId: not null } profile)
         {
+            int vipType = profile.VipType > 0 ? profile.VipType : (res.Value.Account?.VipType ?? 0);
             CurrentUser = new UserProfileInfo
             {
                 UserId = profile.UserId,
                 Nickname = profile.Nickname ?? "网易云用户",
                 AvatarUrl = profile.AvatarUrl ?? string.Empty,
                 Signature = profile.Signature ?? string.Empty,
-                VipType = profile.VipType,
-                VipLabel = profile.VipType > 0 ? "VIP" : string.Empty,
+                VipType = vipType,
+                VipLabel = vipType > 0 ? "付费会员" : string.Empty,
                 IsAnonymous = res.Value.Account?.AnonymousUser == true
             };
+            Interlocked.Increment(ref _sessionVersion);
+            _qualityReportCache.Clear();
             _ = LoadLikedSongsAsync();
-            if (!CurrentUser.IsAnonymous) _ = EnsureCurrentUserVipLabelAsync(forceRefresh: true);
             AuthStateChanged?.Invoke();
             return !CurrentUser.IsAnonymous;
         }
 
         CurrentUser = null;
+        Interlocked.Increment(ref _sessionVersion);
+        _qualityReportCache.Clear();
         AuthStateChanged?.Invoke();
         return false;
     }
@@ -213,6 +219,8 @@ public sealed class NeteaseService
         PersistCookies();
         CurrentUser = null;
         _vipLabelFetched = false;
+        Interlocked.Increment(ref _sessionVersion);
+        _qualityReportCache.Clear();
         LikedSongIds.Clear();
         LikedSongsPlaylistId = null;
         AuthStateChanged?.Invoke();
@@ -460,12 +468,24 @@ public sealed class NeteaseService
 
     private bool _vipLabelFetched;
 
+    public void MarkCurrentUserSvip()
+    {
+        if (CurrentUser is null || CurrentUser.IsAnonymous) return;
+        if (string.Equals(CurrentUser.VipLabel, "SVIP", StringComparison.OrdinalIgnoreCase)) return;
+        CurrentUser.VipLabel = "SVIP";
+        _vipLabelFetched = true;
+        AuthStateChanged?.Invoke();
+    }
+
     public async Task<string> EnsureCurrentUserVipLabelAsync(bool forceRefresh = false)
     {
         if (!IsLoggedIn || CurrentUser is null) return string.Empty;
+        if (string.Equals(CurrentUser.VipLabel, "SVIP", StringComparison.OrdinalIgnoreCase) && !forceRefresh)
+            return "SVIP";
         if (_vipLabelFetched && !forceRefresh) return CurrentUser.VipLabel;
         var label = await FetchVipLabelViaEApiAsync(CurrentUser.UserId);
-        if (!string.IsNullOrEmpty(label))
+        if (string.Equals(label, "SVIP", StringComparison.OrdinalIgnoreCase) ||
+            (!string.Equals(CurrentUser.VipLabel, "SVIP", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(label)))
             CurrentUser.VipLabel = label;
         else if (CurrentUser.VipType > 0 && string.IsNullOrEmpty(CurrentUser.VipLabel))
             CurrentUser.VipLabel = "VIP";
@@ -478,12 +498,8 @@ public sealed class NeteaseService
         var res = await _api.RequestAsync(NeteaseApis.UserDetailApi, new UserDetailRequest { UserId = userId });
         if (res.IsSuccess && res.Value?.Profile is { } p)
         {
-            string vipLabel = ResolveVipLabel(p.VipType, res.Value.VipRights);
-            if (IsLoggedIn && userId == CurrentUser?.UserId)
-            {
-                var selfLabel = await EnsureCurrentUserVipLabelAsync(forceRefresh: true);
-                if (!string.IsNullOrEmpty(selfLabel)) vipLabel = selfLabel;
-            }
+            // Follow HyPlayer membership logic: do not distinguish VIP vs SVIP; vipType > 0 => "付费会员".
+            string vipLabel = p.VipType > 0 ? "付费会员" : string.Empty;
             return new UserProfileInfo
             {
                 UserId = p.UserId ?? userId,
@@ -511,17 +527,100 @@ public sealed class NeteaseService
 
     private async Task<string> FetchVipLabelViaEApiAsync(string? userId)
     {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        static bool IsActive(UserVipItemDto? item, long now) =>
+            item is not null && (item.Rights || item.VipCode > 0) && (item.ExpireTime == 0 || item.ExpireTime > now);
+        static bool LooksLikeSvip(UserVipItemDto? item) =>
+            item is not null &&
+            (item.VipCode >= 200 ||
+             (item.IconUrl?.Contains("svip", StringComparison.OrdinalIgnoreCase) == true) ||
+             (item.DynamicIconUrl?.Contains("svip", StringComparison.OrdinalIgnoreCase) == true));
+
+        static string Evaluate(UserVipInfoDataDto? data, long now)
+        {
+            if (data is null) return string.Empty;
+            if (IsActive(data.Redplus, now) || LooksLikeSvip(data.Redplus) || LooksLikeSvip(data.Associator))
+                return "SVIP";
+            if (IsActive(data.Associator, now) || IsActive(data.MusicPackage, now))
+                return "VIP";
+            return string.Empty;
+        }
+
         try
         {
-            var res = await _api.RequestAsync(NeteaseApis.UserVipInfoApi, new UserVipInfoRequest { UserId = userId });
-            if (!res.IsSuccess || res.Value?.Data is not { } data) return string.Empty;
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            static bool IsActive(UserVipItemDto? item, long now) =>
-                item is not null && (item.Rights || item.VipCode > 0) && (item.ExpireTime == 0 || item.ExpireTime > now);
-            if (IsActive(data.Redplus, nowMs)) return "SVIP";
-            if (IsActive(data.Associator, nowMs) || IsActive(data.MusicPackage, nowMs)) return "VIP";
+            var v2 = await _api.RequestAsync(NeteaseApis.UserVipInfoApi, new UserVipInfoRequest { UserId = userId });
+            string label = v2.IsSuccess ? Evaluate(v2.Value?.Data, nowMs) : string.Empty;
+            if (label == "SVIP") return "SVIP";
+
+            var front = await _api.RequestAsync(NeteaseApis.UserVipFrontInfoApi, new UserVipInfoRequest { UserId = userId });
+            if (front.IsSuccess)
+            {
+                var frontLabel = Evaluate(front.Value?.Data, nowMs);
+                if (frontLabel == "SVIP") return "SVIP";
+                if (!string.IsNullOrEmpty(frontLabel)) label = frontLabel;
+            }
+
+            // Direct /api POST fallback parsing raw JSON so any new NetEase SVIP field shape is detected.
+            var rawLabel = await TryFetchVipLabelRawPostAsync(nowMs);
+            if (rawLabel == "SVIP") return "SVIP";
+            if (!string.IsNullOrEmpty(rawLabel) && string.IsNullOrEmpty(label)) label = rawLabel;
+
+            if (!string.IsNullOrEmpty(label)) return label;
         }
         catch { }
+        return string.Empty;
+    }
+
+    private async Task<string> TryFetchVipLabelRawPostAsync(long nowMs)
+    {
+        foreach (var endpoint in new[]
+        {
+            "https://music.163.com/api/music-vipmembership/client/vip/info",
+            "https://music.163.com/api/music-vipmembership/front/vip/info"
+        })
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = new FormUrlEncodedContent(Array.Empty<KeyValuePair<string, string>>())
+                };
+                lock (_api.Option.Cookies)
+                {
+                    var parts = _api.Option.Cookies.Select(kv => $"{kv.Key}={kv.Value}").ToList();
+                    if (!_api.Option.Cookies.ContainsKey("os")) parts.Add("os=pc");
+                    req.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", parts));
+                }
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+                req.Headers.TryAddWithoutValidation("Referer", "https://music.163.com/");
+                using var resp = await _api.HttpClient.SendAsync(req);
+                if (!resp.IsSuccessStatusCode) continue;
+                var json = await resp.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                static bool IsNodeActive(JsonElement parent, string name, long now)
+                {
+                    if (!parent.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.Object) return false;
+                    bool hasRights = el.TryGetProperty("rights", out var r) && r.ValueKind == JsonValueKind.True;
+                    bool hasCode = el.TryGetProperty("vipCode", out var vc) && vc.TryGetInt32(out int code) && code > 0;
+                    long exp = el.TryGetProperty("expireTime", out var ex) && ex.TryGetInt64(out long e) ? e : 0;
+                    return (hasRights || hasCode) && (exp == 0 || exp > now);
+                }
+
+                if (IsNodeActive(data, "redplus", nowMs) || IsNodeActive(data, "svip", nowMs))
+                    return "SVIP";
+                if (data.TryGetProperty("associator", out var assoc) && assoc.ValueKind == JsonValueKind.Object &&
+                    assoc.TryGetProperty("vipCode", out var avc) && avc.TryGetInt32(out int acode) && acode >= 200)
+                    return "SVIP";
+                if (json.Contains("svip", StringComparison.OrdinalIgnoreCase) && IsNodeActive(data, "associator", nowMs))
+                    return "SVIP";
+                if (IsNodeActive(data, "associator", nowMs) || IsNodeActive(data, "musicPackage", nowMs))
+                    return "VIP";
+            }
+            catch { }
+        }
         return string.Empty;
     }
 
@@ -669,6 +768,155 @@ public sealed class NeteaseService
         return (existing, maxPlay);
     }
 
+    public void PrefetchSongQualityReport(string songId, long durationMs)
+    {
+        if (string.IsNullOrWhiteSpace(songId)) return;
+        _ = GetSongQualityReportAsync(songId, durationMs);
+    }
+
+    /// <summary>
+    /// Per-song quality availability & current-session permission check following HyPlayer-Quality/QualityCheck.cs:
+    /// 1) Builds exact catalog candidate tiers from SongMusicDetailApi (and SongDetailApi fallback + dt duration).
+    /// 2) Probes each existing tier via SongUrlApi under the current session and evaluates exact match vs downgrade/trial/no-resource.
+    /// Cached per (sessionVersion, songId) so opening the quality menu during playback is instant.
+    /// </summary>
+    public Task<SongQualityReport> GetSongQualityReportAsync(string songId, long durationMs, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(songId))
+            return Task.FromResult(new SongQualityReport(string.Empty, 0, new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)));
+
+        int ver = Volatile.Read(ref _sessionVersion);
+        string cacheKey = $"{ver}:{songId}";
+        if (_qualityReportCache.Count > 64)
+            _qualityReportCache.Clear();
+
+        if (_qualityReportCache.TryGetValue(cacheKey, out var old) &&
+            (old.IsFaulted || old.IsCanceled || (old.IsCompletedSuccessfully && old.Result.IsExpired)))
+            _qualityReportCache.TryRemove(new KeyValuePair<string, Task<SongQualityReport>>(cacheKey, old));
+
+        var task = _qualityReportCache.GetOrAdd(cacheKey, _ => BuildSongQualityReportCoreAsync(songId, durationMs, ver));
+        return ct.CanBeCanceled ? task.WaitAsync(ct) : task;
+    }
+
+    private async Task<SongQualityReport> BuildSongQualityReportCoreAsync(string songId, long durationMs, int sessionVer)
+    {
+        var catalog = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long resolvedDurationMs = durationMs;
+
+        // Step 1: Build catalog candidates from /api/song/music/detail/get (and /song/detail for dt & fallback).
+        var musicDetailTask = FetchMusicQualityDetailAsync(songId);
+        var detailTask = resolvedDurationMs <= 0
+            ? _api.RequestAsync(NeteaseApis.SongDetailApi, new SongDetailRequest { Id = songId })
+            : null;
+
+        var musicLevels = await musicDetailTask.ConfigureAwait(false);
+        foreach (var lvl in musicLevels)
+            catalog.Add(lvl);
+
+        if (detailTask is not null || catalog.Count == 0)
+        {
+            try
+            {
+                var res = detailTask is not null
+                    ? await detailTask.ConfigureAwait(false)
+                    : await _api.RequestAsync(NeteaseApis.SongDetailApi, new SongDetailRequest { Id = songId }).ConfigureAwait(false);
+                if (res.IsSuccess && res.Value?.Songs?.FirstOrDefault() is { } song)
+                {
+                    if (resolvedDurationMs <= 0 && song.Duration > 0)
+                        resolvedDurationMs = song.Duration;
+                    if (catalog.Count == 0)
+                    {
+                        if (song.LowQuality is not null) catalog.Add("standard");
+                        if (song.MediumQuality is not null) catalog.Add("higher");
+                        if (song.HighQuality is not null) catalog.Add("exhigh");
+                        if (song.LosslessQuality is not null) catalog.Add("lossless");
+                        if (song.HiResQuality is not null) catalog.Add("hires");
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (catalog.Count == 0)
+            catalog.Add("standard");
+
+        // Step 2: Probe each existing catalog tier concurrently using the current logged-in session.
+        var tierResults = new Dictionary<string, QualityResult>(StringComparer.OrdinalIgnoreCase);
+        bool isNumericId = songId.Length > 0 && songId.All(c => c is >= '0' and <= '9');
+        if (isNumericId)
+        {
+            using var slots = new SemaphoreSlim(2);
+            var probeTasks = catalog.Select(async level =>
+            {
+                await slots.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var (eval, _) = await RequestTierAsync(songId, resolvedDurationMs, level, sessionVer, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return (level, eval);
+                }
+                finally { slots.Release(); }
+            }).ToArray();
+
+            var evaluated = await Task.WhenAll(probeTasks).ConfigureAwait(false);
+            foreach (var (level, eval) in evaluated)
+                tierResults[level] = eval;
+        }
+
+        var report = new SongQualityReport(songId, resolvedDurationMs, catalog, tierResults);
+        if (Volatile.Read(ref _sessionVersion) != sessionVer)
+            _qualityReportCache.TryRemove($"{sessionVer}:{songId}", out _);
+        return report;
+    }
+
+    // Manual switches never use an old verdict or the normal player's standard-quality fallback.
+    internal async Task<(QualityResult Check, string? Url)> RequestQualitySwitchAsync(
+        string songId, long durationMs, string level, CancellationToken ct)
+    {
+        int ver = Volatile.Read(ref _sessionVersion);
+        var result = await RequestTierAsync(songId, durationMs, level, ver, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (ver != Volatile.Read(ref _sessionVersion))
+            return (new QualityResult(songId, level, QualityState.Unknown), null);
+
+        string key = $"{ver}:{songId}";
+        if (_qualityReportCache.TryGetValue(key, out var cached) && cached.IsCompletedSuccessfully)
+        {
+            var previous = cached.Result;
+            var results = new Dictionary<string, QualityResult>(previous.TierResults, StringComparer.OrdinalIgnoreCase)
+            {
+                [level] = result.Check
+            };
+            var next = previous with { TierResults = results };
+            _qualityReportCache.TryUpdate(key, Task.FromResult(next), cached);
+        }
+        return result;
+    }
+
+    private async Task<(QualityResult Check, string? Url)> RequestTierAsync(
+        string songId, long durationMs, string level, int sessionVer, CancellationToken ct)
+    {
+        var unknown = new QualityResult(songId, level, QualityState.Unknown);
+        if (sessionVer != Volatile.Read(ref _sessionVersion)) return (unknown, null);
+        try
+        {
+            var res = await _api.RequestAsync(NeteaseApis.SongUrlApi,
+                new SongUrlRequest { Id = songId, Level = level }, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (sessionVer != Volatile.Read(ref _sessionVersion)) return (unknown, null);
+            var response = res.IsSuccess ? res.Value : null;
+            var check = SongQualityCheck.Evaluate(response, songId, durationMs, level);
+            if (!check.CanSwitch) return (check, null);
+            // Evaluate validated the unique matching ID, URL, level and trial flag.
+            var url = response!.SongUrls!.Single(x => x?.Id == songId).Url!;
+            if (_settings.Settings.DegradeHttp)
+                url = url.Replace("https://", "http://", StringComparison.OrdinalIgnoreCase);
+            return (check, url);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return (unknown, null); }
+    }
+
     private static void AddLevelsUpTo(HashSet<string> set, string maxLevel)
     {
         string[] order = ["standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "sky", "jymaster"];
@@ -693,7 +941,7 @@ public sealed class NeteaseService
             if (data.Lossless is not null) result.Add("lossless");
             if (data.HiRes is not null) result.Add("hires");
             if (data.JyEffect is not null) result.Add("jyeffect");
-            if (data.Sky is not null) result.Add("sky");
+            if (SongQualityCheck.HasSky(data)) result.Add("sky");
             if (data.JyMaster is not null) result.Add("jymaster");
         }
         catch { }
@@ -1284,12 +1532,22 @@ public sealed class NeteaseService
         if (!res.IsSuccess || res.Value?.SongUrls is null || res.Value.SongUrls.Length == 0)
             return (null, null, false, res.Error?.Message);
 
-        var item = res.Value.SongUrls[0];
+        var matches = res.Value.SongUrls.Where(x => x is not null && x.Id == songId).Take(2).ToArray();
+        if (matches.Length != 1)
+            return (null, null, false, res.Error?.Message);
+
+        var item = matches[0];
         var url = item.Url;
-        if (_settings.Settings.DegradeHttp && !string.IsNullOrEmpty(url))
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out _))
+            return (null, null, false, res.Error?.Message);
+        if (_settings.Settings.DegradeHttp)
             url = url.Replace("https://", "http://", StringComparison.OrdinalIgnoreCase);
 
-        return (url, item.Level, item.FreeTrialInfo is not null, null);
+        // Bitrate alone cannot distinguish lossless, Hi-Res, master or a surround mix.
+        string? actualLevel = string.IsNullOrWhiteSpace(item.Level) ? null : item.Level.Trim();
+        bool isTrial = item.FreeTrialInfo is not null;
+
+        return (url, actualLevel, isTrial, null);
     }
 
     public async Task<ParsedLyrics> GetLyricsAsync(string songId, bool cachedOnly = false, CancellationToken ct = default)
