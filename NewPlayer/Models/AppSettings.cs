@@ -6,6 +6,9 @@ public sealed class AppSettings
     public string Theme { get; set; } = "Default"; // "Default" | "Dark" | "Light"
     public string? AccentColor { get; set; } // #RRGGBB, null restores the original theme palette
     public string PreferredQuality { get; set; } = "exhigh";
+    public string[] PlaybackIgnoredQualities { get; set; } = [];
+    internal AudioQualityPreference PlaybackQualityPreference =>
+        new(PreferredQuality, PlaybackIgnoredQualities, "exhigh");
     public double Volume { get; set; } = 0.75;
     public PlaybackMode PlaybackMode { get; set; } = PlaybackMode.RepeatAll;
     public string AudioDeviceId { get; set; } = string.Empty;
@@ -13,7 +16,6 @@ public sealed class AppSettings
     public bool PreloadNextTrack { get; set; } = true;
     public bool SkipVipTracks { get; set; } = false;
     public bool EnableLoudnessNormalization { get; set; } = false;
-    public double LoudnessTargetDb { get; set; } = -14.0; // -24 ~ -6 dBFS
     public bool EnableExclusiveAudio { get; set; } = false;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = true;
@@ -34,6 +36,9 @@ public sealed class AppSettings
     // Song download preferences
     public string DownloadFolder { get; set; } = string.Empty;
     public string DownloadQuality { get; set; } = "lossless";
+    public string[] DownloadIgnoredQualities { get; set; } = [];
+    internal AudioQualityPreference DownloadQualityPreference =>
+        new(DownloadQuality, DownloadIgnoredQualities, "lossless");
     public string DownloadFileNamePattern { get; set; } = "{artist} - {title}";
     public bool DownloadLyricsWithSong { get; set; } = true;
     // Duplicate file handling: "Skip" | "Overwrite" | "Rename" | "UpgradeQuality"

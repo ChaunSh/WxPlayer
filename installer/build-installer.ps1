@@ -1,6 +1,7 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "1.2.13",
-    [string]$NugetSource = ""
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "1.2.24",
+    [string]$NugetSource = "",
+    [switch]$NoRestore
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,7 +31,10 @@ $pubArgs = @(
     "-o", $pubDir,
     "-v:minimal"
 )
-if (-not [string]::IsNullOrWhiteSpace($NugetSource)) {
+if ($NoRestore) {
+    $pubArgs += "--no-restore"
+}
+elseif (-not [string]::IsNullOrWhiteSpace($NugetSource)) {
     $pubArgs += @("--source", $NugetSource)
 }
 & dotnet @pubArgs

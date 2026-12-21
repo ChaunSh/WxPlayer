@@ -21,9 +21,9 @@ public sealed partial class PlaylistCard : UserControl
         {
             if (_playlist == value) return;
             _playlist = value;
+            ImageLoader.Load(Cover, value?.CoverThumb, 240);
             if (value is null) return;
             Title.Text = value.Name;
-            ImageLoader.Load(Cover, value.CoverThumb, 240);
             CountLabel.Text = value.PlayCountText;
             CountBadge.Visibility = value.PlayCount > 0 ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetName(Open, value.Name);

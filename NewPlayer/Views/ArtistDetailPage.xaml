@@ -4,31 +4,37 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:models="using:NewPlayer.Models"
       Background="Transparent">
-    <ScrollViewer Padding="16,16,16,0">
-        <StackPanel Spacing="20">
+    <!-- Virtualized layout: fixed header + SelectorBar in Row 0, native virtualized ListView/GridView in Row 1 -->
+    <Grid Padding="16,16,16,0" RowSpacing="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Spacing="12">
             <!-- Exact LyricEase ArtistDetailView Rounded Header Card -->
-            <Border Style="{StaticResource FluentCardStyle}" Padding="20">
+            <Border Style="{StaticResource FluentCardStyle}" Padding="18">
                 <Grid ColumnSpacing="20">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <PersonPicture x:Name="ArtistAvatar" Width="120" Height="120" VerticalAlignment="Center" />
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
+                    <PersonPicture x:Name="ArtistAvatar" Width="108" Height="108" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
                         <StackPanel Orientation="Horizontal" Spacing="10">
-                            <TextBlock x:Name="ArtistNameText" Text="歌手" FontSize="28" FontWeight="Bold" CharacterSpacing="-20" />
+                            <TextBlock x:Name="ArtistNameText" Text="歌手" FontSize="26" FontWeight="Bold" CharacterSpacing="-20" />
                             <ProgressRing x:Name="LoadingRing" IsActive="False" Width="20" Height="20" VerticalAlignment="Center" />
                         </StackPanel>
-                        <TextBlock x:Name="ArtistStatsText" Text="" Foreground="{ThemeResource BrandAccentBrush}" FontSize="15" FontWeight="Bold" CharacterSpacing="-20" />
+                        <TextBlock x:Name="ArtistStatsText" Text="" Foreground="{ThemeResource BrandAccentBrush}" FontSize="14.5" FontWeight="Bold" CharacterSpacing="-20" />
                         <StackPanel x:Name="ArtistDescPanel" Spacing="2" Visibility="Collapsed">
-                            <TextBlock x:Name="ArtistDescText" Text="" Foreground="{ThemeResource SubtleTextBrush}" FontSize="14" CharacterSpacing="-20"
-                                       MaxLines="3" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                            <TextBlock x:Name="ArtistDescText" Text="" Foreground="{ThemeResource SubtleTextBrush}" FontSize="13.5" CharacterSpacing="-20"
+                                       MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                                        IsTextTrimmedChanged="ArtistDescText_IsTextTrimmedChanged" />
                             <HyperlinkButton x:Name="ArtistDescToggleBtn" Content="展开" Padding="0,2" FontSize="13"
                                              Visibility="Collapsed" Click="ArtistDescToggleBtn_Click" />
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                            <Button x:Name="SubscribeArtistBtn" Height="34" Padding="12,0" Click="SubscribeArtistBtn_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
+                            <Button x:Name="SubscribeArtistBtn" Height="32" Padding="12,0" Click="SubscribeArtistBtn_Click">
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                     <FontIcon x:Name="SubscribeArtistIcon" FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconAdd}" FontSize="14" />
                                     <TextBlock x:Name="SubscribeArtistLabel" Text="收藏艺人" FontSize="13.5" />
@@ -46,10 +52,16 @@
                 <SelectorBarItem x:Name="TabAllSongs" Text="全部歌曲" />
                 <SelectorBarItem x:Name="TabAllAlbums" Text="全部专辑" />
             </SelectorBar>
+        </StackPanel>
 
+        <Grid Grid.Row="1">
             <!-- TAB 1: 热门单曲 -->
-            <StackPanel x:Name="PanelHotSongs" Spacing="10" Visibility="Visible">
-                <StackPanel Orientation="Horizontal" Spacing="12" Margin="8,0">
+            <Grid x:Name="PanelHotSongs" RowSpacing="10" Visibility="Visible">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12" Margin="8,0">
                     <TextBlock Text="热门单曲" Style="{StaticResource LyricEaseSectionTitleStyle}" VerticalAlignment="Center" />
                     <Button Click="PlayAllHotBtn_Click" Style="{StaticResource TealPillButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -65,28 +77,35 @@
                     </Button>
                 </StackPanel>
 
-                <Border Style="{StaticResource FluentCardStyle}" Padding="4">
-                    <ListView x:Name="HotSongsList" SelectionMode="None" IsItemClickEnabled="True" ShowsScrollingPlaceholders="False" ItemClick="HotSongsList_ItemClick">
-                        <ListView.ItemContainerStyle>
-                            <Style TargetType="ListViewItem">
-                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                <Setter Property="Padding" Value="0" />
-                                <Setter Property="MinHeight" Value="60" />
-                            </Style>
-                        </ListView.ItemContainerStyle>
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="models:TrackItem">
-                                <controls:TrackRow Track="{x:Bind}" ShowQuickActions="True" />
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                </Border>
-            </StackPanel>
+                <ListView x:Name="HotSongsList" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="True"
+                          ShowsScrollingPlaceholders="False" ItemClick="HotSongsList_ItemClick"
+                          CornerRadius="8" Background="{ThemeResource DefaultListBackgroundBrush}"
+                          BorderBrush="{ThemeResource DefaultListBorderBrush}" BorderThickness="1"
+                          Padding="4,4,4,108">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="MinHeight" Value="60" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="models:TrackItem">
+                            <controls:TrackRow Track="{x:Bind}" ShowQuickActions="True" />
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Grid>
 
             <!-- TAB 2: 热门专辑 -->
-            <StackPanel x:Name="PanelHotAlbums" Spacing="10" Visibility="Collapsed">
-                <TextBlock Text="热门专辑" Style="{StaticResource LyricEaseSectionTitleStyle}" Margin="8,0" />
-                <GridView x:Name="HotAlbumsGrid" SelectionMode="None" IsItemClickEnabled="True" ItemClick="AlbumsGrid_ItemClick">
+            <Grid x:Name="PanelHotAlbums" RowSpacing="10" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="热门专辑" Style="{StaticResource LyricEaseSectionTitleStyle}" Margin="8,0" />
+                <GridView x:Name="HotAlbumsGrid" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="True"
+                          ItemClick="AlbumsGrid_ItemClick" Padding="0,0,0,108">
                     <GridView.ItemTemplate>
                         <DataTemplate x:DataType="models:AlbumSummary">
                             <StackPanel Width="160" Spacing="6" Margin="5">
@@ -99,11 +118,15 @@
                         </DataTemplate>
                     </GridView.ItemTemplate>
                 </GridView>
-            </StackPanel>
+            </Grid>
 
             <!-- TAB 3: 全部歌曲 -->
-            <StackPanel x:Name="PanelAllSongs" Spacing="10" Visibility="Collapsed">
-                <StackPanel Orientation="Horizontal" Spacing="12" Margin="8,0">
+            <Grid x:Name="PanelAllSongs" RowSpacing="10" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12" Margin="8,0">
                     <TextBlock Text="全部歌曲" Style="{StaticResource LyricEaseSectionTitleStyle}" VerticalAlignment="Center" />
                     <Button Click="PlayAllSongsBtn_Click" Style="{StaticResource TealPillButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -120,34 +143,44 @@
                     <ProgressRing x:Name="AllSongsLoadingRing" IsActive="False" Width="18" Height="18" VerticalAlignment="Center" />
                 </StackPanel>
 
-                <Border Style="{StaticResource FluentCardStyle}" Padding="4">
-                    <ListView x:Name="AllSongsList" SelectionMode="None" IsItemClickEnabled="True" ShowsScrollingPlaceholders="False" ItemClick="AllSongsList_ItemClick">
-                        <ListView.ItemContainerStyle>
-                            <Style TargetType="ListViewItem">
-                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                <Setter Property="Padding" Value="0" />
-                                <Setter Property="MinHeight" Value="60" />
-                            </Style>
-                        </ListView.ItemContainerStyle>
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="models:TrackItem">
-                                <controls:TrackRow Track="{x:Bind}" ShowQuickActions="True" />
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                </Border>
-
-                <Button x:Name="LoadMoreSongsBtn" Content="加载更多歌曲" Click="LoadMoreSongsBtn_Click"
-                        HorizontalAlignment="Center" Padding="24,8" Visibility="Collapsed" />
-            </StackPanel>
+                <ListView x:Name="AllSongsList" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="True"
+                          ShowsScrollingPlaceholders="False" ItemClick="AllSongsList_ItemClick"
+                          CornerRadius="8" Background="{ThemeResource DefaultListBackgroundBrush}"
+                          BorderBrush="{ThemeResource DefaultListBorderBrush}" BorderThickness="1"
+                          Padding="4,4,4,0">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="MinHeight" Value="60" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="models:TrackItem">
+                            <controls:TrackRow Track="{x:Bind}" ShowQuickActions="True" />
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                    <ListView.Footer>
+                        <StackPanel Padding="0,12,0,108">
+                            <Button x:Name="LoadMoreSongsBtn" Content="加载更多歌曲" Click="LoadMoreSongsBtn_Click"
+                                    HorizontalAlignment="Center" Padding="24,8" Visibility="Collapsed" />
+                        </StackPanel>
+                    </ListView.Footer>
+                </ListView>
+            </Grid>
 
             <!-- TAB 4: 全部专辑 -->
-            <StackPanel x:Name="PanelAllAlbums" Spacing="10" Visibility="Collapsed">
-                <StackPanel Orientation="Horizontal" Spacing="12" Margin="8,0">
+            <Grid x:Name="PanelAllAlbums" RowSpacing="10" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12" Margin="8,0">
                     <TextBlock Text="全部专辑" Style="{StaticResource LyricEaseSectionTitleStyle}" VerticalAlignment="Center" />
                     <ProgressRing x:Name="AllAlbumsLoadingRing" IsActive="False" Width="18" Height="18" VerticalAlignment="Center" />
                 </StackPanel>
-                <GridView x:Name="AllAlbumsGrid" SelectionMode="None" IsItemClickEnabled="True" ItemClick="AlbumsGrid_ItemClick">
+                <GridView x:Name="AllAlbumsGrid" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="True"
+                          ItemClick="AlbumsGrid_ItemClick">
                     <GridView.ItemTemplate>
                         <DataTemplate x:DataType="models:AlbumSummary">
                             <StackPanel Width="160" Spacing="6" Margin="5">
@@ -159,13 +192,14 @@
                             </StackPanel>
                         </DataTemplate>
                     </GridView.ItemTemplate>
+                    <GridView.Footer>
+                        <StackPanel Padding="0,12,0,108">
+                            <Button x:Name="LoadMoreAlbumsBtn" Content="加载更多专辑" Click="LoadMoreAlbumsBtn_Click"
+                                    HorizontalAlignment="Center" Padding="24,8" Visibility="Collapsed" />
+                        </StackPanel>
+                    </GridView.Footer>
                 </GridView>
-
-                <Button x:Name="LoadMoreAlbumsBtn" Content="加载更多专辑" Click="LoadMoreAlbumsBtn_Click"
-                        HorizontalAlignment="Center" Padding="24,8" Visibility="Collapsed" />
-            </StackPanel>
-
-            <Border Height="104" />
-        </StackPanel>
-    </ScrollViewer>
+            </Grid>
+        </Grid>
+    </Grid>
 </Page>

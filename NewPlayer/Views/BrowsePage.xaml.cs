@@ -130,7 +130,7 @@ public sealed partial class BrowsePage : Page
             bool recycled = !ReferenceEquals(button.Tag, item);
             if (recycled)
             {
-                card.Image.Source = new BitmapImage { DecodePixelWidth = 1080, UriSource = new Uri(item.ImageUrl) };
+                card.Image.Source = new BitmapImage { DecodePixelType = DecodePixelType.Logical, DecodePixelWidth = 860, UriSource = new Uri(item.ImageUrl) };
                 card.Label.Text = item.TypeTitle;
                 button.Tag = item;
             }

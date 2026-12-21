@@ -142,7 +142,9 @@ public sealed partial class DesktopLyricWindow : WindowEx
         InitCompositionAnimations();
 
         _playback.CurrentTrackChanged += OnTrackChanged;
+        _playback.PlaybackRequestChanged += OnPlaybackRequestChanged;
         _playback.PlaybackStateChanged += OnPlaybackStateChanged;
+        _playback.BufferingStateChanged += OnPlaybackStateChanged;
         _playback.LyricsChanged += OnLyricsChanged;
         _settings.DesktopLyricSettingsChanged += ApplySettings;
 
@@ -167,7 +169,8 @@ public sealed partial class DesktopLyricWindow : WindowEx
             ApplySettings();
             OnTrackChanged(_playback.CurrentTrack);
             SetHdrVisible(_settings.Settings.DesktopLyric.Enabled && !_hiddenByPause && !_hiddenByFullscreen);
-            _topmostTimer.Start();
+            if (_settings.Settings.DesktopLyric.Enabled)
+                _topmostTimer.Start();
         });
     }
 
@@ -253,20 +256,10 @@ public sealed partial class DesktopLyricWindow : WindowEx
     public void ShowWindow()
     {
         if (_isExiting) return;
-        _hiddenByFullscreen = false;
-        _hiddenByPause = _settings.Settings.DesktopLyric.HideOnPaused && !_playback.IsPlaying;
-        ApplySettings();
-        if (!_hiddenByPause)
-        {
-            AppWindow.Show(false);
-            _acrylicHost.SyncSize();
-            ApplyDisplayAffinity();
-            SetHdrVisible(true);
-            LyricCanvas.Paused = false;
-            EnsureTopmost();
-        }
-        UpdateDoubleClickUnlockHook();
-        _topmostTimer.Start();
+        var cfg = _settings.Settings.DesktopLyric;
+        _hiddenByFullscreen = cfg.HideOnFullscreen && IsFullscreenAppRunning();
+        _hiddenByPause = cfg.HideOnPaused && !_playback.PlayRequested;
+        SyncVisibility();
     }
 
     public void HideWindow()
@@ -280,6 +273,7 @@ public sealed partial class DesktopLyricWindow : WindowEx
         _acrylicHost.SetOpacity(0f);
         LyricCanvas.Paused = true;
         SetHdrVisible(false);
+        ReleaseHdr();
         AppWindow.Hide();
     }
 
@@ -296,7 +290,9 @@ public sealed partial class DesktopLyricWindow : WindowEx
         _transientBgTimer.Stop();
         _topmostTimer.Stop();
         _playback.CurrentTrackChanged -= OnTrackChanged;
+        _playback.PlaybackRequestChanged -= OnPlaybackRequestChanged;
         _playback.PlaybackStateChanged -= OnPlaybackStateChanged;
+        _playback.BufferingStateChanged -= OnPlaybackStateChanged;
         _playback.LyricsChanged -= OnLyricsChanged;
         _settings.DesktopLyricSettingsChanged -= ApplySettings;
         _settings.SettingsChanged -= OnHdrSettings;
@@ -480,13 +476,9 @@ public sealed partial class DesktopLyricWindow : WindowEx
             UpdateChromeVisibility();
             UpdateFrameRateTarget();
             _isStyleDirty = true;
-            UpdatePlayPausePath(_playback.IsPlaying);
+            UpdatePlayPausePath(_playback.PlayRequested);
 
-            if (!cfg.HideOnPaused && _hiddenByPause)
-            {
-                _hiddenByPause = false;
-                SyncVisibility();
-            }
+            SyncPauseVisibility();
         });
     }
 
@@ -541,8 +533,12 @@ public sealed partial class DesktopLyricWindow : WindowEx
         UpdateChromeVisibility();
     }
 
+    private bool? _pauseGlyphShown;
+
     private void UpdatePlayPausePath(bool playing)
     {
+        if (_pauseGlyphShown == playing) return;
+        _pauseGlyphShown = playing;
         PlayPauseIconPath.Data = (Geometry)XamlBindingHelper.ConvertValue(
             typeof(Geometry),
             playing ? PausePathData : PlayPathData);
@@ -566,26 +562,26 @@ public sealed partial class DesktopLyricWindow : WindowEx
         });
     }
 
-    private void OnPlaybackStateChanged(bool playing)
+    private void OnPlaybackStateChanged(bool _) => OnPlaybackRequestChanged();
+
+    private void OnPlaybackRequestChanged()
     {
         if (_isExiting) return;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isExiting) return;
-            UpdatePlayPausePath(playing);
+            UpdatePlayPausePath(_playback.PlayRequested);
             UpdateFrameRateTarget();
-
-            if (_settings.Settings.DesktopLyric.HideOnPaused)
-            {
-                _hiddenByPause = !playing;
-                SyncVisibility();
-            }
-            else if (_hiddenByPause)
-            {
-                _hiddenByPause = false;
-                SyncVisibility();
-            }
+            SyncPauseVisibility();
         });
+    }
+
+    private void SyncPauseVisibility()
+    {
+        bool hide = _settings.Settings.DesktopLyric.HideOnPaused && !_playback.PlayRequested;
+        if (_hiddenByPause == hide) return;
+        _hiddenByPause = hide;
+        SyncVisibility();
     }
 
     private void CheckFullscreenState()
@@ -611,21 +607,43 @@ public sealed partial class DesktopLyricWindow : WindowEx
     private void SyncVisibility()
     {
         if (_isExiting) return;
+        if (!_settings.Settings.DesktopLyric.Enabled)
+            _topmostTimer.Stop();
+        else if (!_topmostTimer.IsEnabled)
+            _topmostTimer.Start();
+
         if (!_settings.Settings.DesktopLyric.Enabled || _hiddenByFullscreen || _hiddenByPause)
         {
             UnhookMouseUnlock();
             LyricCanvas.Paused = true;
             SetHdrVisible(false);
+            ReleaseHdr();
             AppWindow.Hide();
         }
         else
         {
             AppWindow.Show(false);
+            _acrylicHost.SyncSize();
             ApplyDisplayAffinity();
             SetHdrVisible(true);
+            RebuildHdr();
+            UpdateFrameRateTarget();
             LyricCanvas.Paused = false;
+            EnsureTopmost();
             UpdateDoubleClickUnlockHook();
         }
+    }
+
+    public void TrimResources()
+    {
+        if (_isExiting) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isExiting) return;
+            _resetLineState = true;
+            if (!_settings.Settings.DesktopLyric.Enabled || _hiddenByFullscreen || _hiddenByPause)
+                ReleaseHdr();
+        });
     }
 
     private void OnHdrSettings() => DispatcherQueue.TryEnqueue(() =>
@@ -683,8 +701,14 @@ public sealed partial class DesktopLyricWindow : WindowEx
 
     private void UpdateFrameRateTarget()
     {
+        if (!_playback.IsPlaying)
+        {
+            // Avoid burning 20-60 FPS GPU/D2D passes while lyrics are paused and static.
+            LyricCanvas.TargetElapsedTime = TimeSpan.FromMilliseconds(500);
+            return;
+        }
         var mode = _settings.Settings.DesktopLyric.LowPowerMode;
-        bool lowFps = mode == "On" || (mode == "Auto" && (_isOnBattery || !_playback.IsPlaying));
+        bool lowFps = mode == "On" || (mode == "Auto" && _isOnBattery);
         LyricCanvas.TargetElapsedTime = lowFps
             ? TimeSpan.FromSeconds(1.0 / 20.0)
             : TimeSpan.FromSeconds(1.0 / 60.0);
@@ -937,19 +961,21 @@ public sealed partial class DesktopLyricWindow : WindowEx
             if (cfg.TextOpacityMask && !lowFps)
             {
                 const float borderAmount = 0.06f;
+                using var colorSrc = new ColorSourceEffect
+                {
+                    Color = Color.FromArgb((byte)(masterOpacity * 255), 0, 0, 0)
+                };
+                using var crop = new CropEffect
+                {
+                    SourceRectangle = new Rect(0, -totalH * borderAmount, totalW, totalH * (1 + borderAmount * 2)),
+                    Source = colorSrc
+                };
                 using var vignette = new VignetteEffect
                 {
                     Amount = borderAmount,
                     Curve = 1f,
                     Color = Color.FromArgb(0, 0, 0, 0),
-                    Source = new CropEffect
-                    {
-                        SourceRectangle = new Rect(0, -totalH * borderAmount, totalW, totalH * (1 + borderAmount * 2)),
-                        Source = new ColorSourceEffect
-                        {
-                            Color = Color.FromArgb((byte)(masterOpacity * 255), 0, 0, 0)
-                        }
-                    }
+                    Source = crop
                 };
                 maskBrush = new CanvasImageBrush(ds, vignette) { SourceRectangle = new Rect(0, 0, totalW, totalH) };
                 masterLayer = ds.CreateLayer(maskBrush);

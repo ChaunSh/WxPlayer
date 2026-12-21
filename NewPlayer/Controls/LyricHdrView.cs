@@ -39,11 +39,12 @@ internal sealed class LyricHdrView : ILyricView
     private readonly Dictionary<int, Row> _rows = [];
     private LyricSwapChain? _output;
     private CanvasSolidColorBrush? _ink;
-    private CanvasLinearGradientBrush? _baseGradient, _veilGradient;
+    private CanvasLinearGradientBrush? _baseGradient, _veilGradient, _glowFade;
     private CanvasRenderTarget? _scaledCover;
-    private int _first, _last, _active = -1, _hover = -1;
-    private float _from, _destination;
-    private double _started, _duration, _positionMs, _positionAt;
+    private int _first, _last, _active = -1, _hover = -1, _outgoing = -1;
+    private LyricTravel _travel;
+    private double _positionMs, _positionAt;
+    private bool _animating;
     private double _fluidElapsed, _fluidAnchor, _lastDraw = double.NegativeInfinity;
     private bool _browsing, _playing, _motion, _rendering, _failed, _closed, _dirty = true;
     private bool _drawLyrics = true;
@@ -195,6 +196,7 @@ internal sealed class LyricHdrView : ILyricView
         try
         {
             float mainHeight = (float)main.LayoutBounds.Height, height = mainHeight;
+            row.GlowBounds = LyricGlow.Measure((float)main.LayoutBounds.Width, mainHeight, _main.FontSize);
             if (!string.IsNullOrWhiteSpace(line.Text)) row.Main = Cache(main);
             if (line.HasTimedWords) row.Bands = LyricSurface.MeasureWords(main, line);
             float y = mainHeight + 5;
@@ -270,15 +272,11 @@ internal sealed class LyricHdrView : ILyricView
         return (float)(to + (from - to) * remain * remain * remain);
     }
 
-    private float OffsetAt(double now) =>
-        _duration == 0 || now >= _started + _duration ? _destination
-            : Ease(_from, _destination, (now - _started) / _duration);
-
     public int HitTest(double y, double now)
     {
-        y -= OffsetAt(now);
+        y -= _travel.At(now);
         foreach (var row in _rows.Values)
-            if (y >= row.Top - 6 && y <= row.Top + row.Height + 6) return row.Index;
+            if (Math.Abs(y - row.Center - row.Lift.At(now)) <= row.Height * 0.5f + 6) return row.Index;
         return -1;
     }
 
@@ -311,39 +309,44 @@ internal sealed class LyricHdrView : ILyricView
         var center = Get(anchor);
         var next = Get(Math.Min(anchor + 1, last));
         float y = _height * 0.40f - center.Center - (float)(line - anchor) * (next.Center - center.Center);
-        bool move = Math.Abs(y - _destination) > 0.01f;
+        bool move = Math.Abs(y - _travel.Target) > 0.01f;
         bool instant = jump || snap || !motion;
         bool stateChanged = active != _active || browsing != _browsing || hover != _hover;
         if (move || instant)
         {
-            _from = OffsetAt(now);
-            _destination = y;
-            _started = now;
-            _duration = instant ? 0 : browsing ? 0.265 : 0.55;
+            float from = _travel.At(now);
 
             // Keep an overscan margin on both sides, including the departure viewport.
             float top = -y - 180, bottom = -y + _height + 180;
             while (_first > 0 && _rows[_first].Top > top) Get(_first - 1);
             while (_last < last && _rows[_last].Bottom < bottom) Get(_last + 1);
-            float keepTop = Math.Min(top, -_from - 80) - 180;
-            float keepBottom = Math.Max(bottom, _height - _from + 80) + 180;
+            float keepTop = Math.Min(top, -from - 80) - 180;
+            float keepBottom = Math.Max(bottom, _height - from + 80) + 180;
             while (_first < anchor && _rows[_first].Bottom < keepTop) Evict(_first++);
             while (_last > anchor && _rows[_last].Top > keepBottom) Evict(_last--);
+            double available = anchor < last ? _lyrics.Lines[anchor + 1].StartMs - positionMs : 1000;
+            bool follow = !browsing && !_browsing && Math.Abs(active - _active) == 1;
+            _travel.Move(_rows, anchor, y, _height, now, available, instant, browsing, follow);
         }
         if (move || instant || stateChanged || resync)
         {
+            if (active != _active) _outgoing = _active;
             foreach (var row in _rows.Values)
             {
                 bool current = row.Index == active, hovered = row.Index == hover;
-                float distance = Math.Abs(row.Index - Math.Max(0, active));
+                int distance = Math.Abs(row.Index - Math.Max(0, active));
                 float opacity = current ? 1 : hovered ? 0.91f : browsing ? 0.65f : Math.Max(0.26f, 0.66f - distance * 0.078f);
                 float edge = Math.Min(row.Bottom + y, _height - row.Top - y) / Math.Min(88, _height * 0.24f);
                 float alpha = opacity * Math.Clamp(edge, 0, 1);
-                row.Scale.Set(current ? ActiveScale : hovered ? 0.99f : 0.93f, now, 0.36, instant, 0);
+                row.Scale.Set(LyricSurface.RowScale(distance, current, hovered, browsing), now, 0.44, instant, 0);
                 row.Opacity.Set(alpha, now, 0.32, instant, 0.001f);
                 row.Luminance.Set(RowLuminance(row.Index, active), now, 0.32, instant, 0.005f);
                 row.Hovered = hovered;
                 row.Lit = current && alpha > 0;
+                row.GlowOpacity.Set(row.Lit ? 1 : 0, now,
+                    row.Lit ? LyricGlow.FadeIn : LyricGlow.FadeOut, instant, 0);
+                if (row.Lit) PrepareGlow(row);
+                else if (instant || row.Index != _outgoing) row.ReleaseGlow();
             }
         }
         _active = active;
@@ -364,11 +367,17 @@ internal sealed class LyricHdrView : ILyricView
         float nextGlow = _light.ResolveTarget(seekGlowNits);
         if (MathF.Abs(nextLyric - _lyricHighlight) < 0.001f &&
             MathF.Abs(nextGlow - _seekGlowHighlight) < 0.001f) return;
+        bool relight = MathF.Abs(nextLyric - _lyricHighlight) >= 0.001f;
         _lyricHighlight = nextLyric;
         _seekGlowHighlight = nextGlow;
         double now = _clock();
         foreach (var row in _rows.Values)
+        {
             row.Luminance.Set(RowLuminance(row.Index, _active), now, 0, true, 0);
+            if (!relight) continue;
+            row.ReleaseGlow();
+            if (row.Lit) PrepareGlow(row);
+        }
         _dirty = true;
         RequestFrame();
     }
@@ -377,6 +386,11 @@ internal sealed class LyricHdrView : ILyricView
     {
         if (_closed || _failed || _drawLyrics == visible) return;
         _drawLyrics = visible;
+        if (!visible)
+        {
+            ClearRows();
+            _travel = default;
+        }
         _dirty = true;
         RequestFrame();
     }
@@ -424,21 +438,6 @@ internal sealed class LyricHdrView : ILyricView
 
     private bool HasFluidMotion => _playing && _motion && _scaledCover is not null;
 
-    private bool HasLyricMotion(double now)
-    {
-        if (now < _started + _duration) return true;
-        foreach (var row in _rows.Values)
-        {
-            if (row.Opacity.IsAnimating(now) || row.Scale.IsAnimating(now) || row.Luminance.IsAnimating(now)) return true;
-            if (row.Lit && _playing && _motion && row.Bands is { Count: > 0 } bands)
-            {
-                double ms = _positionMs + (now - _positionAt) * 1000;
-                if (ms < bands[^1].Points[^1].Time) return true;
-            }
-        }
-        return false;
-    }
-
     private void OnRendering(object? sender, object args)
     {
         if (_closed || _failed || _output is null || _ink is null)
@@ -448,7 +447,8 @@ internal sealed class LyricHdrView : ILyricView
         }
         double now = _clock();
         bool fluid = HasFluidMotion;
-        if (!_dirty && !HasLyricMotion(now))
+        // Draw one final frame at the exact resting position before going idle.
+        if (!_dirty && !_animating)
         {
             if (!fluid)
             {
@@ -457,12 +457,11 @@ internal sealed class LyricHdrView : ILyricView
             }
             if (now - _lastDraw < FluidStepSeconds) return;
         }
-        bool animating;
         try
         {
             _dirty = false;
             _lastDraw = now;
-            animating = Draw(now);
+            _animating = Draw(now);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -472,13 +471,13 @@ internal sealed class LyricHdrView : ILyricView
             Failed?.Invoke();
             return;
         }
-        if (!animating && !fluid) StopRendering();
+        if (!_animating && !fluid) StopRendering();
     }
 
     private bool Draw(double now)
     {
-        bool animating = now < _started + _duration;
-        float offset = OffsetAt(now);
+        bool animating = _travel.Slide.Moving(now);
+        float offset = _travel.At(now);
         double ms = _positionMs + (_playing ? (now - _positionAt) * 1000 : 0);
         double fluidTime = _fluidElapsed + (HasFluidMotion ? Math.Max(0, now - _fluidAnchor) : 0);
         fluidTime = Math.Floor(fluidTime / FluidStepSeconds) * FluidStepSeconds;
@@ -497,12 +496,15 @@ internal sealed class LyricHdrView : ILyricView
                         float opacity = row.Opacity.Sample(now, ref animating);
                         float scale = row.Scale.Sample(now, ref animating);
                         float level = row.Luminance.Sample(now, ref animating, _light.PaperWhite);
-                        float top = row.Top + offset, half = row.Height * 0.5f;
-                        float reach = half * scale + 8;
+                        float glow = row.GlowOpacity.Sample(now, ref animating, 0);
+                        if (!row.Lit && glow <= 0) row.ReleaseGlow();
+                        animating |= row.Lift.Moving(now);
+                        float top = row.Top + offset + row.Lift.At(now), half = row.Height * 0.5f;
+                        float reach = half * scale + (row.Glow is null ? 8 : row.GlowBounds.Pad * scale);
                         if (opacity < 0.004f || top + half + reach < 0 || top + half - reach > _height) continue;
                         ds.Transform = Matrix3x2.CreateScale(scale, new Vector2(0, half))
                                      * Matrix3x2.CreateTranslation(_lyricX + _inset, _lyricY + top);
-                        DrawRow(ds, row, opacity, level, ms, ref animating);
+                        DrawRow(ds, row, opacity, level, glow, ms, ref animating);
                     }
                     ds.Transform = Matrix3x2.Identity;
                 }
@@ -628,7 +630,77 @@ internal sealed class LyricHdrView : ILyricView
         }
     }
 
-    private void DrawRow(CanvasDrawingSession ds, Row row, float opacity, float level, double ms, ref bool animating)
+    private void PrepareGlow(Row row)
+    {
+        var bounds = row.GlowBounds;
+        if (row.Glow is not null || row.GlowFailed || row.Main is null || !bounds.CanDraw(row.Bands)) return;
+        try
+        {
+            // Blur the cached main geometry once in linear light. Keep the halo below
+            // the glyph highlight so bright HDR settings don't wash out nearby text.
+            float white = _light.PaperWhite;
+            float level = Math.Min(white * 1.65f, white + 0.32f * (_lyricHighlight - white));
+            using var ink = CanvasSolidColorBrush.CreateHdr(_device, new Vector4(level, level, level, 1));
+            using var glyphs = new CanvasCommandList(_device);
+            using (var ds = glyphs.CreateDrawingSession())
+                ds.DrawCachedGeometry(row.Main, bounds.Pad, bounds.Pad, ink);
+            if (row.Bands is { Count: > 0 })
+                _glowFade ??= new CanvasLinearGradientBrush(_device, LyricGlow.FadeStops);
+            row.Glow = new CanvasRenderTarget(_device, bounds.Width, bounds.TextureHeight(row.Bands), 96,
+                DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
+            using var target = row.Glow.CreateDrawingSession();
+            bounds.Draw(target, glyphs, row.Bands, hdr: true);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            row.ReleaseGlow();
+            row.GlowFailed = true;
+            Debug.WriteLine(ex);
+        }
+    }
+
+    private void DrawGlow(CanvasDrawingSession ds, Row row, float opacity, double ms)
+    {
+        if (row.Glow is not { } image || opacity < 0.004f) return;
+        var bounds = row.GlowBounds;
+        if (row.Bands is not { Count: > 0 } bands)
+        {
+            ds.DrawImage(image, -bounds.Pad, -bounds.Pad, image.Bounds, opacity);
+            return;
+        }
+
+        // Freeze the previous line at its last visible position during a seek.
+        if (row.Lit) row.GlowTime = ms;
+        for (int i = 0; i < bands.Count; i++)
+        {
+            var (source, dest) = bounds.Tile(bands, i);
+            if (!_motion)
+            {
+                ds.DrawImage(image, dest, source, opacity);
+                continue;
+            }
+            ds.DrawImage(image, dest, source, opacity * LyricGlow.Unplayed);
+            var band = bands[i];
+            float x = band.Position(row.GlowTime);
+            if (x <= 0) continue;
+            if (x >= band.Points[^1].X)
+            {
+                ds.DrawImage(image, dest, source, opacity);
+                continue;
+            }
+            // Only the currently sung band needs an opacity layer. The brush
+            // lives in row coordinates, while SweepCenter includes texture padding.
+            float center = bounds.SweepCenter(x, band.Points[^1].X) - bounds.Pad;
+            var fade = _glowFade!;
+            fade.StartPoint = new(center - bounds.Feather, 0);
+            fade.EndPoint = new(center + bounds.Feather, 0);
+            using (ds.CreateLayer(fade, dest))
+                ds.DrawImage(image, dest, source, opacity);
+        }
+    }
+
+    private void DrawRow(CanvasDrawingSession ds, Row row, float opacity, float level,
+        float glow, double ms, ref bool animating)
     {
         float white = _light.PaperWhite;
         if (row.Hovered)
@@ -638,6 +710,7 @@ internal sealed class LyricHdrView : ILyricView
         }
         if (row.Main is { } main)
         {
+            DrawGlow(ds, row, glow * opacity, ms);
             if (!row.Lit) Fill(ds, main, 0, level, opacity);
             else if (_motion && row.Bands is { Count: > 0 } bands) Sweep(ds, main, bands, opacity, level, ms, ref animating);
             else Fill(ds, main, 0, level, opacity);
@@ -713,6 +786,8 @@ internal sealed class LyricHdrView : ILyricView
         _baseGradient = null;
         _veilGradient?.Dispose();
         _veilGradient = null;
+        _glowFade?.Dispose();
+        _glowFade = null;
         _ink?.Dispose();
         _ink = null;
         _main.Dispose();
@@ -724,8 +799,6 @@ internal sealed class LyricHdrView : ILyricView
         private float _from, _to;
         private double _start, _duration;
         private bool _set;
-
-        public bool IsAnimating(double now) => _set && _duration > 0 && now < _start + _duration;
 
         // An unstyled row shows at rest, like a visual whose properties were never set.
         public float Sample(double now, ref bool animating, float fallback = 1)
@@ -739,7 +812,7 @@ internal sealed class LyricHdrView : ILyricView
         // Retargeting starts from the current animated value, as a composition animation does.
         public void Set(float value, double now, double seconds, bool snap, float epsilon)
         {
-            if (_set && Math.Abs(value - _to) <= epsilon) return;
+            if (!snap && _set && Math.Abs(value - _to) <= epsilon) return;
             bool ignored = false;
             bool jump = !_set || snap;
             _from = jump ? value : Sample(now, ref ignored);
@@ -750,19 +823,33 @@ internal sealed class LyricHdrView : ILyricView
         }
     }
 
-    private sealed class Row(int index) : IDisposable
+    private sealed class Row(int index) : ILyricRow, IDisposable
     {
         public readonly int Index = index;
-        public float Top, Height, TranslationY, RomajiY;
+        public float Top { get; set; }
+        public float Height, TranslationY, RomajiY;
         public CanvasCachedGeometry? Main, Translation, Romaji;
+        public CanvasRenderTarget? Glow;
+        public LyricGlow GlowBounds;
+        public double GlowTime;
+        public bool GlowFailed;
         public List<LyricSweep>? Bands;
-        public Tween Scale, Opacity, Luminance;
+        public LyricLift Lift { get; private set; }
+        public void Move(LyricLift lift) => Lift = lift;
+        public Tween Scale, Opacity, Luminance, GlowOpacity;
         public bool Hovered, Lit;
         public float Center => Top + Height * 0.5f;
         public float Bottom => Top + Height;
 
+        public void ReleaseGlow()
+        {
+            Glow?.Dispose();
+            Glow = null;
+        }
+
         public void Dispose()
         {
+            ReleaseGlow();
             Main?.Dispose();
             Translation?.Dispose();
             Romaji?.Dispose();

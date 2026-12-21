@@ -51,7 +51,7 @@ public sealed partial class UserDetailPage : Page
                 VipBadge.Visibility = Visibility.Collapsed;
             }
             if (!string.IsNullOrWhiteSpace(detail.AvatarUrl))
-                UserAvatar.ProfilePicture = new BitmapImage(new Uri(ImageUrlHelper.Resize(detail.AvatarUrl, 180)));
+                UserAvatar.ProfilePicture = new BitmapImage { DecodePixelType = DecodePixelType.Logical, DecodePixelWidth = 180, UriSource = new Uri(ImageUrlHelper.Resize(detail.AvatarUrl, 180)) };
             StatsText.Text = detail.ListenSongs > 0 ? $"累计听歌 {detail.ListenSongs} 首" : "";
             SignatureText.Text = detail.Signature ?? string.Empty;
             _signatureExpanded = false;

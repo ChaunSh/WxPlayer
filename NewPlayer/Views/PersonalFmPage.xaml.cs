@@ -1,6 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media.Imaging;
+using NewPlayer.Controls;
 using NewPlayer.Models;
 using NewPlayer.Services;
 
@@ -8,23 +8,59 @@ namespace NewPlayer.Views;
 
 public sealed partial class PersonalFmPage : Page
 {
+    private bool _syncingMode;
+    private bool _sendingFeedback;
+    private int _request;
+
     public PersonalFmPage()
     {
         InitializeComponent();
-        Loaded += (_, _) => AppServices.Playback.CurrentTrackChanged += OnTrackChanged;
-        Unloaded += (_, _) => AppServices.Playback.CurrentTrackChanged -= OnTrackChanged;
-        RefreshFmUi(AppServices.Playback.CurrentTrack);
+        Loaded += (_, _) =>
+        {
+            AppServices.Playback.CurrentTrackChanged += OnTrackChanged;
+            AppServices.Playback.PlaybackRequestChanged += UpdatePlayButton;
+            SyncMode();
+            RefreshFmUi();
+        };
+        Unloaded += (_, _) =>
+        {
+            AppServices.Playback.CurrentTrackChanged -= OnTrackChanged;
+            AppServices.Playback.PlaybackRequestChanged -= UpdatePlayButton;
+        };
     }
 
-    private void OnTrackChanged(TrackItem? track) => DispatcherQueue.TryEnqueue(() => RefreshFmUi(track));
-
-    private void RefreshFmUi(TrackItem? track)
+    private void SyncMode()
     {
-        if (track is null || !AppServices.Playback.IsPersonalFmMode) return;
-        FmTitle.Text = track.Name;
+        _syncingMode = true;
+        try
+        {
+            FmModeCombo.SelectedItem = FmModeCombo.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => (string?)item.Tag == AppServices.Playback.PersonalFmMode);
+        }
+        finally { _syncingMode = false; }
+    }
+
+    private void OnTrackChanged(TrackItem? track) => RefreshFmUi();
+
+    private void UpdatePlayButton()
+    {
+        var playback = AppServices.Playback;
+        bool pause = playback.IsPersonalFmMode && playback.PlayRequested;
+        FmPlayIcon.Glyph = (string)Application.Current.Resources[pause ? "FluentFontIconPause" : "FluentFontIconPlayFilled"];
+        FmPlayLabel.Text = !playback.IsPersonalFmMode ? "开启 FM" : pause ? "暂停" : "播放";
+    }
+
+    private void RefreshFmUi()
+    {
+        UpdatePlayButton();
+        var playback = AppServices.Playback;
+        var track = playback.CurrentFmTrack;
+        TrashBtn.IsEnabled = track is not null && !_sendingFeedback;
+        LikeBtn.IsEnabled = track is not null;
+        NextBtn.IsEnabled = playback.IsPersonalFmMode;
+        FmTitle.Text = track?.Name ?? "点击下方开启私人 FM";
         FmArtist.Track = track;
-        if (!string.IsNullOrWhiteSpace(track.CoverUrl))
-            FmCover.Source = new BitmapImage(new Uri(track.CoverUrl + "?param=400y400"));
+        ImageLoader.Load(FmCover, ImageUrlHelper.Resize(track?.CoverUrl, 400), 400);
     }
 
     private string SelectedMode => (FmModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "DEFAULT";
@@ -34,21 +70,53 @@ public sealed partial class PersonalFmPage : Page
         if (AppServices.Playback.IsPersonalFmMode && AppServices.Playback.CurrentTrack is not null)
             AppServices.Playback.TogglePlayPause();
         else
-            await AppServices.Playback.StartPersonalFmAsync(SelectedMode);
+            await StartFmAsync();
+    }
+
+    private async Task StartFmAsync()
+    {
+        int request = ++_request;
+        FmStartBtn.IsEnabled = false;
+        try { await AppServices.Playback.StartPersonalFmAsync(SelectedMode); }
+        finally
+        {
+            if (request == _request)
+            {
+                FmStartBtn.IsEnabled = true;
+                if (IsLoaded && AppServices.Playback.IsPersonalFmMode) SyncMode();
+            }
+        }
     }
 
     private void FmModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (AppServices.Playback.IsPersonalFmMode)
-            _ = AppServices.Playback.StartPersonalFmAsync(SelectedMode);
+        if (!IsLoaded || _syncingMode || FmModeCombo.SelectedIndex < 0) return;
+        if (AppServices.Playback.IsPersonalFmMode || !FmStartBtn.IsEnabled)
+            _ = StartFmAsync();
     }
 
-    private void TrashBtn_Click(object sender, RoutedEventArgs e) => _ = AppServices.Playback.TrashCurrentFmTrackAsync();
-    private void NextBtn_Click(object sender, RoutedEventArgs e) => _ = AppServices.Playback.NextAsync();
+    private async void TrashBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_sendingFeedback) return;
+        _sendingFeedback = true;
+        TrashBtn.IsEnabled = false;
+        try { await AppServices.Playback.TrashCurrentFmTrackAsync(); }
+        finally
+        {
+            _sendingFeedback = false;
+            if (IsLoaded) RefreshFmUi();
+        }
+    }
+
+    private void NextBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (AppServices.Playback.IsPersonalFmMode)
+            _ = AppServices.Playback.NextAsync();
+    }
 
     private async void LikeBtn_Click(object sender, RoutedEventArgs e)
     {
-        var cur = AppServices.Playback.CurrentTrack;
+        var cur = AppServices.Playback.CurrentFmTrack;
         if (cur is null) return;
         if (await AppServices.Netease.ToggleLikeSongAsync(cur.Id))
             App.MainWindowInstance?.ShowToast("已更新红心状态。", InfoBarSeverity.Success);

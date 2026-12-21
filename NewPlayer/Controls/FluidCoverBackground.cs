@@ -55,7 +55,11 @@ public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
         _host.Children.Add(_drift);
         Content = _host;
         Loaded += (_, _) => Refresh();
-        Unloaded += (_, _) => SetOverlayVisible(false);
+        Unloaded += (_, _) =>
+        {
+            SetOverlayVisible(false);
+            ReleaseSurfaces();
+        };
         SizeChanged += (_, e) =>
         {
             _host.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
@@ -105,6 +109,26 @@ public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
         Refresh();
     }
 
+    public void ReleaseSurfaces()
+    {
+        _generation++;
+        _loadingPath = null;
+        _displayedPath = null;
+        _base.Source = _drift.Source = null;
+        if (_hdrBitmap is not null)
+        {
+            _hdrBitmap.Dispose();
+            _hdrBitmap = null;
+            _backdropChanged?.Invoke();
+        }
+        if (_running)
+        {
+            _running = false;
+            Rotate(_base, false, 0, 360, 56);
+            Rotate(_drift, false, 113, -360, 39);
+        }
+    }
+
     private void Refresh()
     {
         if (!_enabled || _requestedPath is null)
@@ -123,7 +147,8 @@ public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
             _generation++;
             _loadingPath = null;
         }
-        else if (_requestedPath is { } path && _displayedPath != path && _loadingPath != path)
+        else if (_requestedPath is { } path && _loadingPath != path &&
+                 (_displayedPath != path || (_externalRender && _hdrBitmap is null)))
         {
             _loadingPath = path;
             _ = PrepareAsync(path, ++_generation);
@@ -156,6 +181,7 @@ public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
     private async Task PrepareAsync(string path, int generation)
     {
         const int size = 256;
+        CanvasRenderTarget? hdrTarget = null;
         try
         {
             var device = CanvasDevice.GetSharedDevice();
@@ -175,10 +201,13 @@ public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
                 Source = saturation, BlurAmount = size * (13f / 144),
                 BorderMode = EffectBorderMode.Hard, Optimization = EffectOptimization.Quality
             };
-            var hdrTarget = new CanvasRenderTarget(device, size, size, 96,
-                Windows.Graphics.DirectX.DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
-            using (var ds = hdrTarget.CreateDrawingSession())
+            // Only the HDR swap chain consumes a floating-point copy. When present,
+            // also use it as the source for the XAML layer instead of blurring twice.
+            if (_externalRender)
             {
+                hdrTarget = new CanvasRenderTarget(device, size, size, 96,
+                    Windows.Graphics.DirectX.DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
+                using var ds = hdrTarget.CreateDrawingSession();
                 ds.Clear(Colors.Transparent);
                 ds.DrawImage(blur, area, area);
             }
@@ -188,15 +217,13 @@ public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
                 // Avoid rounding intermediate passes before the final 8-bit surface.
                 if (device.IsBufferPrecisionSupported(CanvasBufferPrecision.Precision16Float))
                     ds.EffectBufferPrecision = CanvasBufferPrecision.Precision16Float;
-                ds.DrawImage(blur, area, area);
+                if (hdrTarget is null) ds.DrawImage(blur, area, area);
+                else ds.DrawImage(hdrTarget, area, area);
             }
-            if (generation != _generation)
-            {
-                hdrTarget.Dispose();
-                return;
-            }
+            if (generation != _generation) return;
             _hdrBitmap?.Dispose();
             _hdrBitmap = hdrTarget;
+            hdrTarget = null;
             _base.Source = _drift.Source = texture;
             _displayedPath = path;
             if (!_externalRender) Motion.FadeIn(_base, 520);
@@ -207,13 +234,13 @@ public sealed class FluidCoverBackground : UserControl, ILyricBackdrop
         {
             if (generation == _generation)
             {
-                _base.Source = _drift.Source = null;
-                _displayedPath = null;
+                ReleaseSurfaces();
             }
             System.Diagnostics.Debug.WriteLine(ex);
         }
         finally
         {
+            hdrTarget?.Dispose();
             if (generation == _generation) _loadingPath = null;
         }
     }

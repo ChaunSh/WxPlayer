@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.Graphics.Canvas.Text;
 using Microsoft.UI.Xaml;
@@ -15,10 +16,20 @@ using WinRT.Interop;
 
 namespace NewPlayer.Views;
 
+public sealed record RepositoryReference(string Name, string Description, string Repository)
+{
+    public Uri Url { get; } = new($"https://github.com/{Repository}");
+}
+
 public sealed partial class SettingsPage : Page
 {
     private const string FollowMainFontLabel = "（跟随主要字体）";
     private bool _loading;
+    private bool _fontsReady;
+    private bool _fontsLoading;
+    private int _deviceRefresh;
+    private bool _updatingDevices;
+    private bool _selectedDeviceOffline;
     private Button? _capturingHotkeyBtn;
     private readonly LyricDisplay _hdrDisplay = new();
     private LyricSwapChain? _preview;
@@ -26,12 +37,23 @@ public sealed partial class SettingsPage : Page
     public SettingsPage()
     {
         InitializeComponent();
+        BuildQualityIgnoreGrid(PlaybackIgnoreGrid);
+        BuildQualityIgnoreGrid(DownloadIgnoreGrid);
         _hdrDisplay.Changed += DrawHdrPreview;
-        AppServices.Settings.DesktopLyricSettingsChanged += OnDesktopLyricSettingsChanged;
+        CompactCategory.ItemsSource = SettingsTabs.Items.Select(item => item.Text).ToArray();
+        CompactCategory.SelectedIndex = 0;
         Unloaded += (_, _) =>
         {
             AppServices.Settings.DesktopLyricSettingsChanged -= OnDesktopLyricSettingsChanged;
+            AppServices.Playback.ExclusiveAudioStateChanged -= OnAudioOutputChanged;
+            _deviceRefresh++;
             _hdrDisplay.Dispose();
+            if (_preview is not null)
+            {
+                HdrPreview.Children.Remove(_preview.Panel);
+                _preview.Dispose();
+                _preview = null;
+            }
         };
         Loaded += SettingsPage_Loaded;
     }
@@ -76,6 +98,51 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    private void SettingsRoot_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double width = e.NewSize.Width;
+        bool compact = width < 800;
+        SettingsTabs.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        CompactCategory.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        double inset = width < 600 ? 16 : 36;
+        SettingsHeader.Margin = new Thickness(inset, compact ? 16 : 24, inset, 10);
+        SettingsScroll.Padding = new Thickness(inset, 0, inset, 110);
+        AudioModes.MaxColumns = width < 700 ? 1 : 3;
+        bool stackLinks = width < 560;
+        Grid.SetRow(AboutLinks, stackLinks ? 1 : 0);
+        Grid.SetColumn(AboutLinks, stackLinks ? 0 : 1);
+        AboutLinks.Margin = stackLinks ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+
+        ArrangeGrid(CustomThemePanel, width < 440 ? 1 : width < 660 ? 2 : 3);
+        int columns = width < 420 ? 1 : width < 800 ? 2 : 4;
+        ArrangeGrid(PlaybackIgnoreGrid, columns);
+        ArrangeGrid(DownloadIgnoreGrid, columns);
+    }
+
+    private static void ArrangeGrid(Grid panel, int columns)
+    {
+        if (panel.ColumnDefinitions.Count == columns) return;
+        panel.ColumnDefinitions.Clear();
+        panel.RowDefinitions.Clear();
+        for (int i = 0; i < columns; i++)
+            panel.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i < panel.Children.Count; i++)
+        {
+            if (i % columns == 0)
+                panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var child = (FrameworkElement)panel.Children[i];
+            Grid.SetColumn(child, i % columns);
+            Grid.SetRow(child, i / columns);
+        }
+    }
+
+    private void CompactCategory_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        int index = CompactCategory.SelectedIndex;
+        if (index >= 0 && index < SettingsTabs.Items.Count && SettingsTabs.SelectedItem != SettingsTabs.Items[index])
+            SettingsTabs.SelectedItem = SettingsTabs.Items[index];
+    }
+
     private void SettingsTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         if (IsLoaded && PanelGeneral is not null) UpdateTabVisibility();
@@ -83,7 +150,8 @@ public sealed partial class SettingsPage : Page
 
     private void UpdateTabVisibility()
     {
-        if (PanelGeneral is null || PanelAudio is null || PanelDownload is null || PanelLyricCommon is null || PanelLyricStyle is null || PanelNetwork is null)
+        if (PanelGeneral is null || PanelAudio is null || PanelDownload is null || PanelLyricCommon is null ||
+            PanelLyricStyle is null || PanelNetwork is null || PanelAbout is null)
             return;
         PanelGeneral.Visibility = SettingsTabs.SelectedItem == TabGeneral ? Visibility.Visible : Visibility.Collapsed;
         PanelAudio.Visibility = SettingsTabs.SelectedItem == TabAudio ? Visibility.Visible : Visibility.Collapsed;
@@ -91,11 +159,44 @@ public sealed partial class SettingsPage : Page
         PanelLyricCommon.Visibility = SettingsTabs.SelectedItem == TabLyricCommon ? Visibility.Visible : Visibility.Collapsed;
         PanelLyricStyle.Visibility = SettingsTabs.SelectedItem == TabLyricStyle ? Visibility.Visible : Visibility.Collapsed;
         PanelNetwork.Visibility = SettingsTabs.SelectedItem == TabNetwork ? Visibility.Visible : Visibility.Collapsed;
-        if (IsLoaded) RefreshHdrPreview();
+        PanelAbout.Visibility = SettingsTabs.SelectedItem == TabAbout ? Visibility.Visible : Visibility.Collapsed;
+        if (PanelAbout.Visibility == Visibility.Visible && AboutRepositories.ItemsSource is null)
+            PopulateAbout();
+        CompactCategory.SelectedIndex = SettingsTabs.Items.IndexOf(SettingsTabs.SelectedItem);
+        if (!IsLoaded) return;
+        SettingsScroll.ChangeView(null, 0, null, true);
+        RefreshHdrPreview();
+        if (PanelAudio.Visibility == Visibility.Visible)
+            _ = RefreshDevicesAsync();
+        if (PanelLyricStyle.Visibility == Visibility.Visible && !_fontsReady && !_fontsLoading)
+            _ = PopulateSystemFontsAsync(AppServices.Settings.Settings.DesktopLyric);
     }
 
-    private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
+    private void PopulateAbout()
     {
+        var version = typeof(SettingsPage).Assembly.GetName().Version?.ToString(3) ?? "未知";
+        AboutVersion.Text = $"版本 {version} · {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}";
+        AboutRepositories.ItemsSource = new RepositoryReference[]
+        {
+            new("HyPlayer.NeteaseProvider", "网易云音乐接口与数据模型", "HyPlayer/HyPlayer.NeteaseProvider"),
+            new("HyPlayer", "音质判断与响度均衡参考", "HyPlayer/HyPlayer"),
+            new("HotLyric（热词）", "桌面歌词窗口、交互与主题", "cnbluefire/HotLyric"),
+            new("BlueFire.Toolkit.WinUI3", "透明窗口与亚克力背景", "cnbluefire/BlueFire.Toolkit.WinUI3"),
+            new("Win2D", "歌词与背景绘制", "microsoft/Win2D"),
+            new("QRCoder", "登录二维码生成", "Shane32/QRCoder"),
+            new("Fluent UI System Icons", "界面图标", "microsoft/fluentui-system-icons"),
+            new("Lottie-Windows", "导航图标动画生成", "CommunityToolkit/Lottie-Windows"),
+            new("WinUI 3", "界面控件与布局", "microsoft/microsoft-ui-xaml"),
+            new("CommunityToolkit.Mvvm", "数据绑定与属性通知", "CommunityToolkit/dotnet"),
+            new("Windows App SDK", "Windows 桌面应用框架", "microsoft/WindowsAppSDK"),
+            new(".NET", "应用运行时与基础类库", "dotnet/runtime")
+        };
+    }
+
+    private void SettingsPage_Loaded(object sender, RoutedEventArgs e)
+    {
+        AppServices.Settings.DesktopLyricSettingsChanged += OnDesktopLyricSettingsChanged;
+        AppServices.Playback.ExclusiveAudioStateChanged += OnAudioOutputChanged;
         _loading = true;
         try
         {
@@ -105,7 +206,8 @@ public sealed partial class SettingsPage : Page
             // General & Audio
             SelectComboByTag(ThemeCombo, s.Theme);
             RefreshAccentOptions();
-            SelectComboByTag(QualityCombo, s.PreferredQuality);
+            SelectComboByTag(QualityCombo, s.PlaybackQualityPreference.Preferred);
+            SyncQualityIgnoreGrid(PlaybackIgnoreGrid);
             SelectComboByTag(LyricScaleModeCombo, s.PlayerLyricScaleMode);
             LyricScaleSlider.Value = Math.Clamp(s.PlayerLyricScalePercent, 60, 180);
             LyricScalePercentText.Text = $"{(int)LyricScaleSlider.Value}%";
@@ -118,12 +220,8 @@ public sealed partial class SettingsPage : Page
             SwSkipVip.IsOn = s.SkipVipTracks;
             if (s.EnableExclusiveAudio && s.EnableLoudnessNormalization)
                 s.EnableLoudnessNormalization = false;
-            SwLoudnessNorm.IsOn = s.EnableLoudnessNormalization;
-            int loudnessDb = Math.Clamp((int)Math.Round(s.LoudnessTargetDb), -24, -6);
-            LoudnessTargetSlider.Value = loudnessDb;
-            LoudnessTargetText.Text = $"{loudnessDb} dBFS";
-            LoudnessTargetRow.Visibility = s.EnableLoudnessNormalization ? Visibility.Visible : Visibility.Collapsed;
-            SwExclusiveAudio.IsOn = s.EnableExclusiveAudio;
+            AudioModes.SelectedIndex = s.EnableExclusiveAudio ? 2 : s.EnableLoudnessNormalization ? 1 : 0;
+            SyncAudioProcessingUi();
             int cacheLimitMb = Math.Clamp(s.DiskCacheLimitMb, 64, 4096);
             DiskCacheLimitSlider.Value = cacheLimitMb;
             DiskCacheLimitText.Text = FormatCacheLimitMb(cacheLimitMb);
@@ -148,14 +246,12 @@ public sealed partial class SettingsPage : Page
             SwTaskbarBadge.IsOn = s.EnableTaskbarBadge;
             RefreshTaskbarBadgeStatus();
 
-            var devices = await AudioPlaybackService.GetOutputDevicesAsync();
-            AudioDeviceCombo.ItemsSource = devices;
-            AudioDeviceCombo.SelectedItem = devices.FirstOrDefault(d => d.Id == s.AudioDeviceId) ?? devices.FirstOrDefault();
             RefreshCacheSizeText();
             RefreshMemoryUsageText();
 
             // Download settings
-            SelectComboByTag(DownloadQualityCombo, s.DownloadQuality);
+            SelectComboByTag(DownloadQualityCombo, s.DownloadQualityPreference.Preferred);
+            SyncQualityIgnoreGrid(DownloadIgnoreGrid);
             SelectComboByTag(DownloadDuplicatePolicyCombo, s.DownloadDuplicatePolicy);
             TxtDownloadFolder.Text = AppServices.Download.GetResolvedDownloadFolder();
             TxtDownloadNamingPattern.Text = string.IsNullOrWhiteSpace(s.DownloadFileNamePattern)
@@ -191,8 +287,6 @@ public sealed partial class SettingsPage : Page
             DlBold.IsChecked = dl.IsBold;
             DlItalic.IsChecked = dl.IsItalic;
 
-            await PopulateSystemFontsAsync(dl);
-
             bool isCustom = dl.ThemePreset == "自定义";
             SelectComboByTag(ThemeModeCombo, isCustom ? "Custom" : "Preset");
             ThemePresetsPanel.Visibility = isCustom ? Visibility.Collapsed : Visibility.Visible;
@@ -216,54 +310,74 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    private static List<string>? _cachedSystemFonts;
+
     private async Task PopulateSystemFontsAsync(DesktopLyricSettings dl)
     {
+        _fontsLoading = true;
         List<string> fonts;
+        if (_cachedSystemFonts is { Count: > 0 } cached)
+        {
+            fonts = cached;
+        }
+        else
+        {
+            try
+            {
+                fonts = await Task.Run(() =>
+                {
+                    try
+                    {
+                        return CanvasTextFormat.GetSystemFontFamilies()
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase)
+                            .ToList();
+                    }
+                    catch
+                    {
+                        return new List<string> { "Microsoft YaHei UI", "Segoe UI", "SimHei", "SimSun", "KaiTi" };
+                    }
+                });
+            }
+            catch
+            {
+                fonts = ["Microsoft YaHei UI", "Segoe UI"];
+            }
+            if (fonts.Count == 0) fonts.Add("Microsoft YaHei UI");
+            _cachedSystemFonts = fonts;
+        }
+
+        _fontsLoading = false;
+        if (!IsLoaded) return;
+        bool wasLoading = _loading;
+        _loading = true;
         try
         {
-            fonts = await Task.Run(() =>
-            {
-                try
-                {
-                    return CanvasTextFormat.GetSystemFontFamilies()
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase)
-                        .ToList();
-                }
-                catch
-                {
-                    return new List<string> { "Microsoft YaHei UI", "Segoe UI", "SimHei", "SimSun", "KaiTi" };
-                }
-            });
+            var fontsWithEmpty = new List<string>(fonts.Count + 1) { FollowMainFontLabel };
+            fontsWithEmpty.AddRange(fonts);
+
+            DlFontMainCombo.ItemsSource = fonts;
+            DlFontMainCombo.SelectedItem = fonts.FirstOrDefault(f => string.Equals(f, dl.FontFamily, StringComparison.OrdinalIgnoreCase))
+                                           ?? fonts.FirstOrDefault(f => f.Contains("Microsoft YaHei", StringComparison.OrdinalIgnoreCase))
+                                           ?? fonts[0];
+
+            DlFontWesternCombo.ItemsSource = fontsWithEmpty;
+            DlFontWesternCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.WesternFontFamily)
+                ? FollowMainFontLabel
+                : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.WesternFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
+
+            DlFontJapaneseCombo.ItemsSource = fontsWithEmpty;
+            DlFontJapaneseCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.JapaneseFontFamily)
+                ? FollowMainFontLabel
+                : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.JapaneseFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
+
+            DlFontKoreanCombo.ItemsSource = fontsWithEmpty;
+            DlFontKoreanCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.KoreanFontFamily)
+                ? FollowMainFontLabel
+                : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.KoreanFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
+            _fontsReady = true;
         }
-        catch
-        {
-            fonts = ["Microsoft YaHei UI", "Segoe UI"];
-        }
-        if (fonts.Count == 0) fonts.Add("Microsoft YaHei UI");
-
-        var fontsWithEmpty = new List<string>(fonts.Count + 1) { FollowMainFontLabel };
-        fontsWithEmpty.AddRange(fonts);
-
-        DlFontMainCombo.ItemsSource = fonts;
-        DlFontMainCombo.SelectedItem = fonts.FirstOrDefault(f => string.Equals(f, dl.FontFamily, StringComparison.OrdinalIgnoreCase))
-                                       ?? fonts.FirstOrDefault(f => f.Contains("Microsoft YaHei", StringComparison.OrdinalIgnoreCase))
-                                       ?? fonts[0];
-
-        DlFontWesternCombo.ItemsSource = fontsWithEmpty;
-        DlFontWesternCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.WesternFontFamily)
-            ? FollowMainFontLabel
-            : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.WesternFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
-
-        DlFontJapaneseCombo.ItemsSource = fontsWithEmpty;
-        DlFontJapaneseCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.JapaneseFontFamily)
-            ? FollowMainFontLabel
-            : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.JapaneseFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
-
-        DlFontKoreanCombo.ItemsSource = fontsWithEmpty;
-        DlFontKoreanCombo.SelectedItem = string.IsNullOrWhiteSpace(dl.KoreanFontFamily)
-            ? FollowMainFontLabel
-            : fontsWithEmpty.FirstOrDefault(f => string.Equals(f, dl.KoreanFontFamily, StringComparison.OrdinalIgnoreCase)) ?? FollowMainFontLabel;
+        finally { _loading = wasLoading; }
     }
 
     private void ThemeModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -401,7 +515,7 @@ public sealed partial class SettingsPage : Page
     private void RefreshOffsetText()
     {
         int ms = AppServices.Settings.Settings.DesktopLyric.LyricOffsetMs;
-        DlOffsetDesc.Text = $"当前偏移：{(ms >= 0 ? "+" : "")}{ms} ms（正值提前，负值延后）";
+        DlOffsetDesc.Text = $"当前偏移 {(ms >= 0 ? "+" : "")}{ms} ms（正值提前，负值延后）";
     }
 
     private static void SelectComboByTag(ComboBox box, string tag)
@@ -496,12 +610,69 @@ public sealed partial class SettingsPage : Page
         flyout.ShowAt(CustomAccentButton);
     }
 
+    private void BuildQualityIgnoreGrid(Grid grid)
+    {
+        foreach (var option in AudioQualityHelper.AllOptions.Reverse())
+        {
+            var box = new CheckBox { Content = option.DisplayName, Tag = option.Key, MinWidth = 0 };
+            box.Click += (_, _) => SaveQualityIgnores(grid);
+            grid.Children.Add(box);
+        }
+    }
+
+    private void SyncQualityIgnoreGrid(Grid grid)
+    {
+        bool playback = grid == PlaybackIgnoreGrid;
+        var s = AppServices.Settings.Settings;
+        var preference = playback ? s.PlaybackQualityPreference : s.DownloadQualityPreference;
+        var labels = new List<string>();
+        foreach (var box in grid.Children.OfType<CheckBox>())
+        {
+            bool ignored = preference.IsIgnored((string)box.Tag);
+            box.IsChecked = ignored;
+            if (ignored) labels.Add((string)box.Content);
+        }
+        var summary = playback ? PlaybackIgnoreSummary : DownloadIgnoreSummary;
+        var hint = playback ? PlaybackIgnoreHint : DownloadIgnoreHint;
+        summary.Text = labels.Count == 0 ? "未忽略任何音质" : string.Join("、", labels);
+        hint.Text = preference.IsIgnored(preference.Preferred) && preference.NextLower(preference.Preferred, null) is null
+            ? "首选及以下音质都已忽略。请至少保留一档，或调整首选音质。"
+            : playback ? "勾选后，播放和预加载会跳过这些音质。手动切换仍可选用。"
+                       : "勾选后，单曲和批量下载都会跳过这些音质。";
+    }
+
+    private void SaveQualityIgnores(Grid grid)
+    {
+        if (_loading || !IsLoaded) return;
+        var keys = grid.Children.OfType<CheckBox>().Where(box => box.IsChecked == true)
+            .Select(box => (string)box.Tag).ToArray();
+        var s = AppServices.Settings.Settings;
+        if (grid == PlaybackIgnoreGrid) s.PlaybackIgnoredQualities = keys;
+        else s.DownloadIgnoredQualities = keys;
+        SyncQualityIgnoreGrid(grid);
+        AppServices.Settings.SaveSettings();
+        if (grid == PlaybackIgnoreGrid) AppServices.Playback.RefreshPreloadTarget();
+    }
+
+    private void ClearQualityIgnores_Click(object sender, RoutedEventArgs e)
+    {
+        var grid = sender is Button { Tag: "Playback" } ? PlaybackIgnoreGrid : DownloadIgnoreGrid;
+        foreach (var box in grid.Children.OfType<CheckBox>()) box.IsChecked = false;
+        SaveQualityIgnores(grid);
+    }
+
     private void GeneralSetting_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || !IsLoaded) return;
         var s = AppServices.Settings.Settings;
-        s.Theme = (ThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Default";
-        s.PreferredQuality = (QualityCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "exhigh";
+        if (ReferenceEquals(sender, QualityCombo))
+        {
+            s.PreferredQuality = (QualityCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "exhigh";
+            SyncQualityIgnoreGrid(PlaybackIgnoreGrid);
+            AppServices.Playback.RefreshPreloadTarget();
+        }
+        else if (ReferenceEquals(sender, ThemeCombo))
+            s.Theme = (ThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Default";
         AppServices.Settings.SaveSettings();
     }
 
@@ -649,36 +820,35 @@ public sealed partial class SettingsPage : Page
         AppServices.Playback.RefreshPreloadTarget();
     }
 
-    private async void AudioProcessingToggle_Toggled(object sender, RoutedEventArgs e)
+    private void SyncAudioProcessingUi()
     {
-        if (_loading || !IsLoaded) return;
-        _loading = true;
-        try
-        {
-            if (ReferenceEquals(sender, SwExclusiveAudio) && SwExclusiveAudio.IsOn && SwLoudnessNorm.IsOn)
-                SwLoudnessNorm.IsOn = false;
-            else if (ReferenceEquals(sender, SwLoudnessNorm) && SwLoudnessNorm.IsOn && SwExclusiveAudio.IsOn)
-                SwExclusiveAudio.IsOn = false;
-        }
-        finally { _loading = false; }
-
+        if (AudioModes is null) return;
         var s = AppServices.Settings.Settings;
-        s.EnableLoudnessNormalization = SwLoudnessNorm.IsOn;
-        s.EnableExclusiveAudio = SwExclusiveAudio.IsOn;
-        LoudnessTargetRow.Visibility = s.EnableLoudnessNormalization ? Visibility.Visible : Visibility.Collapsed;
-        AppServices.Settings.SaveSettings();
-        await AppServices.Playback.ApplyAudioProcessingSettingsAsync();
+        bool normOn = s.EnableLoudnessNormalization && !s.EnableExclusiveAudio;
+
+        AudioOutputStatus.Text = AppServices.Playback.AudioOutputStatus;
+        AudioModeHint.Text = s.EnableExclusiveAudio
+            ? "使用原采样率独占输出。设备不支持时本曲改用共享模式，下一首重试。暂停会释放设备。"
+            : normOn
+                ? "按网易云提供的增益和峰值调整每首歌的音量。缺少增益信息或播放环绕声时，保持原音量。"
+                : "与其他应用共享输出设备，由系统混音。";
     }
 
-    private async void LoudnessTargetSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    private void OnAudioOutputChanged(bool exclusive)
     {
-        int db = Math.Clamp((int)Math.Round(e.NewValue), -24, -6);
-        if (LoudnessTargetText is not null)
-            LoudnessTargetText.Text = $"{db} dBFS";
-        if (_loading || !IsLoaded) return;
+        if (IsLoaded) AudioOutputStatus.Text = AppServices.Playback.AudioOutputStatus;
+    }
+
+    private async void AudioModes_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || !IsLoaded || AudioModes.SelectedIndex is < 0 or > 2) return;
         var s = AppServices.Settings.Settings;
-        if (Math.Abs(s.LoudnessTargetDb - db) < 0.01) return;
-        s.LoudnessTargetDb = db;
+        bool normalize = AudioModes.SelectedIndex == 1;
+        bool exclusive = AudioModes.SelectedIndex == 2;
+        if (normalize == s.EnableLoudnessNormalization && exclusive == s.EnableExclusiveAudio) return;
+        s.EnableLoudnessNormalization = normalize;
+        s.EnableExclusiveAudio = exclusive;
+        SyncAudioProcessingUi();
         AppServices.Settings.SaveSettings();
         await AppServices.Playback.ApplyAudioProcessingSettingsAsync();
     }
@@ -901,16 +1071,47 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    private async void RefreshDevices_Click(object sender, RoutedEventArgs e) =>
+        await RefreshDevicesAsync(reconnect: true);
+
+    private async Task RefreshDevicesAsync(bool reconnect = false)
+    {
+        int revision = ++_deviceRefresh;
+        _updatingDevices = true;
+        RefreshDevicesButton.IsEnabled = AudioDeviceCombo.IsEnabled = false;
+        try
+        {
+            var devices = await AudioPlaybackService.GetOutputDevicesAsync();
+            if (revision != _deviceRefresh || !IsLoaded) return;
+            string selectedId = AppServices.Settings.Settings.AudioDeviceId ?? string.Empty;
+            var selected = devices.FirstOrDefault(d => d.Id == selectedId);
+            bool restored = _selectedDeviceOffline && selected is { IsDefault: false };
+            _selectedDeviceOffline = selected is null;
+            AudioDeviceCombo.ItemsSource = devices;
+            AudioDeviceCombo.PlaceholderText = _selectedDeviceOffline ? "已选择的设备（离线）" : "选择音频输出设备";
+            AudioDeviceCombo.SelectedItem = selected;
+            if (reconnect && selected is not null && (restored || AppServices.Playback.CanRetryAudioDevice))
+                await AppServices.Playback.ApplyAudioDeviceAsync(selectedId);
+        }
+        finally
+        {
+            if (revision == _deviceRefresh)
+            {
+                _updatingDevices = false;
+                RefreshDevicesButton.IsEnabled = AudioDeviceCombo.IsEnabled = true;
+            }
+        }
+    }
+
     private async void AudioDeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading || !IsLoaded) return;
-        if (AudioDeviceCombo.SelectedItem is AudioDeviceOption dev)
-        {
-            AppServices.Settings.Settings.AudioDeviceId = dev.Id;
-            AppServices.Settings.SaveSettings();
-            await AppServices.Playback.ApplyAudioDeviceAsync(dev.Id);
-            App.MainWindowInstance?.ShowToast($"音频输出已切换至：{dev.Name}");
-        }
+        if (_loading || _updatingDevices || !IsLoaded || AudioDeviceCombo.SelectedItem is not AudioDeviceOption dev) return;
+        var settings = AppServices.Settings.Settings;
+        if (settings.AudioDeviceId == dev.Id) return;
+        _selectedDeviceOffline = false;
+        settings.AudioDeviceId = dev.Id;
+        AppServices.Settings.SaveSettings();
+        await AppServices.Playback.ApplyAudioDeviceAsync(dev.Id);
     }
 
     private void ClearCacheBtn_Click(object sender, RoutedEventArgs e)
@@ -954,7 +1155,7 @@ public sealed partial class SettingsPage : Page
         if (TxtDownloadNamingPreview is null) return;
         var quality = (DownloadQualityCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? AppServices.Settings.Settings.DownloadQuality;
         var pattern = TxtDownloadNamingPattern?.Text ?? AppServices.Settings.Settings.DownloadFileNamePattern;
-        TxtDownloadNamingPreview.Text = $"示例文件名：{DownloadService.PreviewFileName(pattern, quality)}";
+        TxtDownloadNamingPreview.Text = $"文件名预览　{DownloadService.PreviewFileName(pattern, quality)}";
     }
 
     private void DownloadSetting_Changed(object sender, SelectionChangedEventArgs e)
@@ -962,6 +1163,7 @@ public sealed partial class SettingsPage : Page
         if (_loading || !IsLoaded) return;
         var s = AppServices.Settings.Settings;
         s.DownloadQuality = (DownloadQualityCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "lossless";
+        SyncQualityIgnoreGrid(DownloadIgnoreGrid);
         s.DownloadDuplicatePolicy = (DownloadDuplicatePolicyCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "Skip";
         AppServices.Settings.SaveSettings();
         RefreshDownloadPreview();
@@ -1070,10 +1272,13 @@ public sealed partial class SettingsPage : Page
         dl.HideOnFullscreen = DlHideFullscreen.IsOn;
         dl.ExcludeFromScreenCapture = DlExcludeCapture.IsOn;
 
-        dl.FontFamily = DlFontMainCombo.SelectedItem as string ?? "Microsoft YaHei UI";
-        dl.WesternFontFamily = NormalizeOptionalFont(DlFontWesternCombo.SelectedItem as string);
-        dl.JapaneseFontFamily = NormalizeOptionalFont(DlFontJapaneseCombo.SelectedItem as string);
-        dl.KoreanFontFamily = NormalizeOptionalFont(DlFontKoreanCombo.SelectedItem as string);
+        if (_fontsReady)
+        {
+            dl.FontFamily = DlFontMainCombo.SelectedItem as string ?? "Microsoft YaHei UI";
+            dl.WesternFontFamily = NormalizeOptionalFont(DlFontWesternCombo.SelectedItem as string);
+            dl.JapaneseFontFamily = NormalizeOptionalFont(DlFontJapaneseCombo.SelectedItem as string);
+            dl.KoreanFontFamily = NormalizeOptionalFont(DlFontKoreanCombo.SelectedItem as string);
+        }
         dl.IsBold = DlBold.IsChecked == true;
         dl.IsItalic = DlItalic.IsChecked == true;
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Enumeration;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,8 +11,9 @@ namespace NewPlayer.Services;
 public sealed class DiskCacheService
 {
     private readonly SettingsService _settings;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
-    private readonly HttpClient _preloadHttp = new() { Timeout = TimeSpan.FromMinutes(3) };
+    private readonly SocketsHttpHandler _httpHandler;
+    private readonly HttpClient _http;
+    private readonly HttpClient _preloadHttp;
     private int _pendingChecks;
 
     public string CacheRoot { get; }
@@ -22,6 +24,14 @@ public sealed class DiskCacheService
     public DiskCacheService(SettingsService settings)
     {
         _settings = settings;
+        _httpHandler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45),
+            MaxConnectionsPerServer = 6
+        };
+        _http = new HttpClient(_httpHandler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(15) };
+        _preloadHttp = new HttpClient(_httpHandler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(3) };
         CacheRoot = Path.Combine(settings.DataDirectory, "Cache");
         Directory.CreateDirectory(CoversDir);
         Directory.CreateDirectory(LyricsDir);
@@ -70,17 +80,24 @@ public sealed class DiskCacheService
         }
     }
 
-    public T? TryReadCachedLyrics<T>(string songId) where T : class
+    private string LyricPath(string songId) => Path.Combine(LyricsDir, $"{Sanitize(songId)}.json");
+
+    internal string? GetFreshLyricPath(string songId)
     {
-        var path = Path.Combine(LyricsDir, $"{Sanitize(songId)}.json");
-        if (!File.Exists(path)) return null;
         try
         {
-            // Expire lyric cache after 14 days
-            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > TimeSpan.FromDays(14))
-                return null;
-            return JsonFile.Read<T>(path);
+            var path = LyricPath(songId);
+            var file = new FileInfo(path);
+            return file.Exists && file.Length > 0 && DateTime.UtcNow - file.LastWriteTimeUtc <= TimeSpan.FromDays(14)
+                ? path : null;
         }
+        catch { return null; }
+    }
+
+    public T? TryReadCachedLyrics<T>(string songId) where T : class
+    {
+        if (GetFreshLyricPath(songId) is not { } path) return null;
+        try { return JsonFile.Read<T>(path); }
         catch
         {
             return null;
@@ -91,14 +108,13 @@ public sealed class DiskCacheService
     {
         try
         {
-            var path = Path.Combine(LyricsDir, $"{Sanitize(songId)}.json");
-            JsonFile.Write(path, lyrics);
+            JsonFile.Write(LyricPath(songId), lyrics);
             ScheduleSizeCheck();
         }
         catch { }
     }
 
-    public string? GetPreloadedAudioPath(string songId, string quality)
+    internal SongStream? GetPreloadedAudio(string songId, string quality)
     {
         var prefix = $"v3_{Sanitize(songId)}_{Sanitize(quality)}.";
         if (!Directory.Exists(PreloadDir)) return null;
@@ -111,7 +127,19 @@ public sealed class DiskCacheService
                 if (info.Exists && info.Length > 4096)
                 {
                     try { File.SetLastAccessTimeUtc(file, DateTime.UtcNow); } catch { }
-                    return file;
+                    // Older files have only the extension after the prefix, with no gain metadata.
+                    var name = Path.GetFileNameWithoutExtension(file);
+                    float? gain = null, peak = null;
+                    if (name.Length > prefix.Length)
+                    {
+                        var parts = name[prefix.Length..].Split('_');
+                        if (parts.Length == 2)
+                        {
+                            if (float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var db)) gain = db;
+                            if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var value)) peak = value;
+                        }
+                    }
+                    return new SongStream(file, quality, false, gain, peak, IsLocal: true);
                 }
             }
         }
@@ -119,21 +147,39 @@ public sealed class DiskCacheService
         return null;
     }
 
-    public async Task<string?> PreloadAudioAsync(string songId, string quality, string url, CancellationToken ct = default)
+    internal async Task<SongStream?> PreloadAudioAsync(string songId, string quality, SongStream stream, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(songId) || string.IsNullOrWhiteSpace(url)) return null;
-        if (GetPreloadedAudioPath(songId, quality) is { } existing) return existing;
+        if (string.IsNullOrWhiteSpace(songId) || stream.IsLocal ||
+            !SongQualityCheck.CanPersist(quality, stream.ActualLevel, stream.IsTrial)) return null;
+        if (GetPreloadedAudio(songId, quality) is { } existing) return existing;
 
-        string ext = ".audio";
+        // Bind the two response fields to the exact audio file so eviction and replacement are atomic.
+        string ext = ExtractAudioExtension(stream.Location);
+        string name = string.Create(CultureInfo.InvariantCulture,
+            $"v3_{Sanitize(songId)}_{Sanitize(quality)}.{stream.GainDb:R}_{stream.Peak:R}{ext}");
+        var target = Path.Combine(PreloadDir, name);
+        var path = await DownloadAudioToTargetAsync(target, stream.Location, ct).ConfigureAwait(false);
+        return path is null ? null : stream with { Location = path, IsLocal = true };
+    }
+
+    private static string ExtractAudioExtension(string url)
+    {
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
             var pathExt = Path.GetExtension(uri.AbsolutePath);
-            if (!string.IsNullOrWhiteSpace(pathExt) && pathExt.Length <= 6) ext = pathExt.ToLowerInvariant();
+            if (!string.IsNullOrWhiteSpace(pathExt) && pathExt.Length <= 6) return pathExt.ToLowerInvariant();
         }
-        var target = Path.Combine(PreloadDir, $"v3_{Sanitize(songId)}_{Sanitize(quality)}{ext}");
+        return ".audio";
+    }
+
+    private async Task<string?> DownloadAudioToTargetAsync(string target, string url, CancellationToken ct)
+    {
         var temporary = Path.Combine(PreloadDir, $"{Path.GetRandomFileName()}.part");
         try
         {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(_preloadHttp.Timeout);
+            ct = timeout.Token;
             using var response = await _preloadHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
@@ -201,6 +247,8 @@ public sealed class DiskCacheService
                 try { File.Delete(f); } catch { }
             }
         }
+        // Also clear the retired analyzer's cache when the user clears all data.
+        try { File.Delete(Path.Combine(CacheRoot, "loudness.json")); } catch { }
     }
 
     public void ApplySizeLimit() => ScheduleSizeCheck();

@@ -27,7 +27,7 @@
                 </StackPanel>
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10">
-                    <Button Click="TrashBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="不喜欢，移入垃圾桶">
+                    <Button x:Name="TrashBtn" IsEnabled="False" Click="TrashBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="不喜欢，移入垃圾桶">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconDelete}" FontSize="15" />
                             <TextBlock Text="不喜欢" FontSize="14" />
@@ -36,19 +36,19 @@
 
                     <Button x:Name="FmStartBtn" Style="{StaticResource TealPillButtonStyle}" Click="StartBtn_Click" Padding="20,0">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconPlayFilled}" FontSize="15" />
-                            <TextBlock Text="开启 / 播放" FontSize="14" />
+                            <FontIcon x:Name="FmPlayIcon" FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconPlayFilled}" FontSize="15" />
+                            <TextBlock x:Name="FmPlayLabel" Text="开启 FM" FontSize="14" />
                         </StackPanel>
                     </Button>
 
-                    <Button Click="LikeBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="红心收藏">
+                    <Button x:Name="LikeBtn" IsEnabled="False" Click="LikeBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="红心收藏">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconHeart}" FontSize="15" Foreground="#FFEC4141" />
                             <TextBlock Text="红心" FontSize="14" />
                         </StackPanel>
                     </Button>
 
-                    <Button Click="NextBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="下一首">
+                    <Button x:Name="NextBtn" IsEnabled="False" Click="NextBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="下一首">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconNext}" FontSize="15" />
                             <TextBlock Text="下一首" FontSize="14" />

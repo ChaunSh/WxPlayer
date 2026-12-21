@@ -9,7 +9,7 @@
   <Identity
     Name="WxPlayer.App"
     Publisher="CN=WxPlayer"
-    Version="1.2.13.0"
+    Version="1.2.24.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

@@ -448,21 +448,22 @@
         <TeachingTip x:Name="QualityTeachingTip"
                      Target="{x:Bind QualityBadgeBtn}"
                      Title="选择播放音质"
+                     MinWidth="0"
                      PreferredPlacement="Top"
                      IsLightDismissEnabled="True"
                      ShouldConstrainToRootBounds="True">
-            <TeachingTip.IconSource>
-                <FontIconSource FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE8D6;" />
-            </TeachingTip.IconSource>
+            <TeachingTip.Resources>
+                <x:Double x:Key="TeachingTipMinWidth">0</x:Double>
+            </TeachingTip.Resources>
             <TeachingTip.Content>
-                <StackPanel x:Name="QualityTeachingTipList" Spacing="2" Margin="0,6,0,0" MinWidth="220" />
+                <StackPanel x:Name="QualityTeachingTipList" Spacing="2" Loaded="QualityTeachingTipList_Loaded" />
             </TeachingTip.Content>
         </TeachingTip>
 
-        <!-- Non-Targeted TeachingTip in Bottom-Right (above bottom player bar) with Countdown -->
+        <!-- Non-Targeted TeachingTip in Bottom-Right (directly above bottom player bar) with Countdown -->
         <TeachingTip x:Name="StatusTeachingTip"
                      PreferredPlacement="BottomRight"
-                     PlacementMargin="0,0,16,96"
+                     PlacementMargin="0,0,8,64"
                      IsLightDismissEnabled="False"
                      ShouldConstrainToRootBounds="True"
                      Closed="StatusTeachingTip_Closed">
@@ -473,12 +474,7 @@
                         Background="{ThemeResource AccentFillColorDefaultBrush}"
                         HorizontalAlignment="Stretch"
                         CornerRadius="2"
-                        RenderTransformOrigin="0,0.5"
-                        IsHitTestVisible="False">
-                    <Border.RenderTransform>
-                        <ScaleTransform x:Name="StatusTipProgressScale" ScaleX="1" />
-                    </Border.RenderTransform>
-                </Border>
+                        IsHitTestVisible="False" />
             </TeachingTip.Content>
         </TeachingTip>
     </Grid>

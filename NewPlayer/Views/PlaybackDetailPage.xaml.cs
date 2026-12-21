@@ -11,6 +11,9 @@ namespace NewPlayer.Views;
 
 public sealed partial class PlaybackDetailPage : UserControl
 {
+    private static readonly SolidColorBrush DetailLikedBrush = new(Windows.UI.Color.FromArgb(255, 236, 65, 65));
+    private static readonly SolidColorBrush DetailUnlikedBrush = new(Windows.UI.Color.FromArgb(255, 255, 255, 255));
+
     private readonly PlaybackTimeline _timeline;
     private bool _visible;
     private readonly PlayerPaneState _panes = new();
@@ -65,7 +68,9 @@ public sealed partial class PlaybackDetailPage : UserControl
         });
         AppServices.Playback.QualityChanged += () => DispatcherQueue.TryEnqueue(UpdateQuality);
         AppServices.Playback.SeekCompleted += () => DispatcherQueue.TryEnqueue(LyricCanvas.RefreshPosition);
-        AppServices.Playback.PlaybackStateChanged += playing => DispatcherQueue.TryEnqueue(() => UpdatePlayGlyph(playing));
+        AppServices.Playback.PlaybackRequestChanged += () => DispatcherQueue.TryEnqueue(RefreshPlayback);
+        AppServices.Playback.PlaybackStateChanged += _ => DispatcherQueue.TryEnqueue(RefreshPlayback);
+        AppServices.Playback.BufferingStateChanged += _ => DispatcherQueue.TryEnqueue(RefreshPlayback);
         AppServices.Playback.PlaybackModeChanged += mode => DispatcherQueue.TryEnqueue(() => UpdateModeIcon(mode));
         AppServices.Playback.QueueChanged += () => DispatcherQueue.TryEnqueue(RefreshQueue);
         AppServices.Playback.VolumeChanged += v => DispatcherQueue.TryEnqueue(() =>
@@ -75,7 +80,6 @@ public sealed partial class PlaybackDetailPage : UserControl
             DetailVolumeText.Text = $"{(int)Math.Round(DetailVolumeSlider.Value)}";
             UpdateVolumeGlyph(DetailVolumeSlider.Value);
             _suppressVol = false;
-        UpdateVolumeControlEnabled(AppServices.Playback.IsExclusiveAudioActive);
         });
         AppServices.Playback.ExclusiveAudioStateChanged += exclusive => DispatcherQueue.TryEnqueue(() =>
             UpdateVolumeControlEnabled(exclusive));
@@ -86,7 +90,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         AppServices.Settings.SettingsChanged += () => DispatcherQueue.TryEnqueue(ApplyPreferences);
         UpdateTrack(AppServices.Playback.CurrentTrack);
         UpdateModeIcon(AppServices.Playback.Mode);
-        UpdatePlayGlyph(AppServices.Playback.IsPlaying);
+        RefreshPlayback();
         ApplyLyrics();
     }
 
@@ -144,6 +148,7 @@ public sealed partial class PlaybackDetailPage : UserControl
 
     public void Release()
     {
+        ReleaseStaleMedia(force: true);
         _timeline.ReleaseRail();
         LyricCanvas.Release();
     }
@@ -243,7 +248,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         FluidBg.SetCoverImagePath(path);
         var uri = new Uri(path ?? ImageUrlHelper.PlaceholderUri);
         if ((BigCoverImage.Source as BitmapImage)?.UriSource != uri)
-            ImageLoader.Load(BigCoverImage, uri.AbsoluteUri);
+            ImageLoader.Load(BigCoverImage, uri.AbsoluteUri, 640);
     }
 
     private void FollowButton_Click(object sender, RoutedEventArgs e) => LyricCanvas.FollowPlayback();
@@ -268,17 +273,21 @@ public sealed partial class PlaybackDetailPage : UserControl
         _suppressSizeCombo = false;
     }
 
-    private void UpdatePlayGlyph(bool playing)
+    private void RefreshPlayback()
     {
+        bool playing = AppServices.Playback.IsPlaying;
         if (_visible && playing != _playing)
         {
             Motion.Scale(CoverFrame, playing ? 1 : 0.92f, 440);
             Motion.Scale(DetailPlayIcon, 1, 260, 0.72f);
         }
-        _playing = playing;
-        FluidBg.SetPlaying(playing);
-        LyricCanvas.SetPlaying(playing);
-        var playGlyph = GetFluentGlyph(playing ? "FluentFontIconPause" : "FluentFontIconPlayFilled");
+        if (_playing != playing)
+        {
+            _playing = playing;
+            FluidBg.SetPlaying(playing);
+            LyricCanvas.SetPlaying(playing);
+        }
+        var playGlyph = GetFluentGlyph(AppServices.Playback.PlayRequested ? "FluentFontIconPause" : "FluentFontIconPlayFilled");
         DetailPlayIcon.Glyph = playGlyph;
         LyricsOnlyPlayIcon.Glyph = playGlyph;
     }
@@ -314,13 +323,18 @@ public sealed partial class PlaybackDetailPage : UserControl
             DetailQueueList.ItemsSource = null;
     }
 
-    internal void ReleaseStaleMedia()
+    internal void ReleaseStaleMedia(bool force = false)
     {
         if (_visible) return;
-        if (_queueDirty) DetailQueueList.ItemsSource = null;
-        if (!_coverDirty) return;
-        BigCoverImage.Source = null;
-        FluidBg.SetCoverImagePath(null);
+        if (force || _queueDirty)
+        {
+            DetailQueueList.ItemsSource = null;
+            _queueDirty = true;
+        }
+        if (!force && !_coverDirty) return;
+        _coverDirty = true;
+        ImageLoader.Load(BigCoverImage, null);
+        FluidBg.ReleaseSurfaces();
     }
 
     private void ShowQueue()
@@ -344,9 +358,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         bool liked = cur is not null && AppServices.Netease.LikedSongIds.Contains(cur.Id);
         // Active = Red, Inactive = Pure White
         DetailLikeIcon.Glyph = GetFluentGlyph(liked ? "FluentFontIconHeart" : "FluentFontIconHeartRegular");
-        DetailLikeIcon.Foreground = liked
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 236, 65, 65))
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
+        DetailLikeIcon.Foreground = liked ? DetailLikedBrush : DetailUnlikedBrush;
     }
 
     private void UpdateTrack(TrackItem? track)
@@ -614,6 +626,11 @@ public sealed partial class PlaybackDetailPage : UserControl
         if (lyrics) LyricCanvas.SetOverlayVisible(_visible);
         _timeline.RefreshRailGlow();
         if (queue) ShowQueue();
+        else if (DetailQueueList.ItemsSource is not null)
+        {
+            DetailQueueList.ItemsSource = null;
+            _queueDirty = true;
+        }
         if (_panes.HasSidePane && !slideOutLeft) Motion.FadeIn(queue ? QueuePaneGrid : LyricsPaneGrid, 285, 16);
     }
 

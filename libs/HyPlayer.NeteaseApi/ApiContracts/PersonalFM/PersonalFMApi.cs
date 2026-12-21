@@ -56,6 +56,7 @@ namespace HyPlayer.NeteaseApi.ApiContracts.PersonalFM
         public class PersonalFmDataItem : SongDto
         {
             [JsonPropertyName("reason")] public string? RecommendedReason { get; set; }
+            [JsonPropertyName("fee")] public int Fee { get; set; }
         }
     }
 

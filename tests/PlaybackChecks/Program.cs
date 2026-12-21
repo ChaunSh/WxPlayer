@@ -291,8 +291,38 @@ try
     File.WriteAllText(path, "{}", System.Text.Encoding.UTF8);
     Check(JsonFile.Read<AppSettings>(path, opts) is
         { EnableHdrLyrics: false, HdrLyricNits: 600, AudioBufferSeconds: 3, PreloadNextTrack: true,
-          EnableLoudnessNormalization: false, EnableExclusiveAudio: false }, "Default settings and UTF-8 BOM");
+          PlaybackIgnoredQualities.Length: 0, DownloadIgnoredQualities.Length: 0,
+          EnableLoudnessNormalization: false, EnableExclusiveAudio: false },
+        "Default settings and UTF-8 BOM");
+    JsonFile.Write(path, new AppSettings
+    {
+        PreferredQuality = "jymaster", DownloadQuality = "hires",
+        PlaybackIgnoredQualities = ["sky", "jyeffect"], DownloadIgnoredQualities = ["standard"]
+    }, opts);
+    var savedQualities = JsonFile.Read<AppSettings>(path, opts)!;
+    var playQuality = savedQualities.PlaybackQualityPreference;
+    var downloadQuality = savedQualities.DownloadQualityPreference;
+    Check(playQuality.Preferred == "jymaster" && !playQuality.IsIgnored("jymaster") &&
+        playQuality.IsIgnored(" SKY ") && !downloadQuality.IsIgnored("sky") &&
+        !playQuality.IsIgnored("standard") && downloadQuality.IsIgnored("standard"),
+        "Separate playback and download exclusions survive settings reload");
+    Check(playQuality.NextLower("jymaster", null) == "hires" &&
+        playQuality.NextLower("jymaster", "jyeffect") == "hires" &&
+        playQuality.NextLower("hires", "sky") == "lossless" &&
+        downloadQuality.NextLower("hires", null) == "lossless" &&
+        downloadQuality.NextLower("higher", null) is null &&
+        downloadQuality.NextLower("hires", "standard") is null,
+        "Skip consecutive exclusions, descend from the actual result and stop before ignored standard");
+    savedQualities.PlaybackIgnoredQualities = [];
+    Check(savedQualities.PlaybackQualityPreference != playQuality &&
+        savedQualities.PlaybackQualityPreference.NextLower("jymaster", null) == "sky" &&
+        savedQualities.DownloadQualityPreference == downloadQuality,
+        "Changing playback exclusions invalidates old preloads without changing download preferences");
     Console.WriteLine("PASS  Streamed queue, settings persistence, interrupted write, HDR and audio defaults");
+
+    File.WriteAllText(path, """{"EnableLoudnessNormalization":true,"LoudnessNormalizationMode":"WholeTrack","LoudnessTargetDb":-20}""");
+    Check(JsonFile.Read<AppSettings>(path, opts) is { EnableLoudnessNormalization: true, EnableExclusiveAudio: false },
+        "Existing normalization preference survives removal of the local analyzer settings");
 }
 finally
 {
@@ -301,26 +331,27 @@ finally
 }
 
 {
-    var norm = new LoudnessNormalizer();
-    var loud = new float[4800 * 2];
-    for (int i = 0; i < loud.Length; i++) loud[i] = 0.85f * MathF.Sin(i * 0.05f);
-    for (int b = 0; b < 12; b++) norm.Process(loud.AsSpan(), 2, 48000, normalize: true, volume: 1f);
-    Check(norm.CurrentGain < 0.7f, "Loudness normalizer attenuates overly loud tracks");
+    static float Gain(string? level, float? db, float? peak) =>
+        new SongStream("track", level, false, db, peak).GetAudioGain();
 
-    norm.Reset();
-    var quiet = new float[4800 * 2];
-    for (int i = 0; i < quiet.Length; i++) quiet[i] = 0.04f * MathF.Sin(i * 0.05f);
-    for (int b = 0; b < 25; b++)
+    foreach (var level in new[] { "standard", "higher", "exhigh", "lossless", "HiRes", "jymaster" })
+        Check(Math.Abs(Gain(level, -9.006f, 1f) - Math.Pow(10, -9.006 / 20)) < 1e-6,
+            $"Convert NetEase dB correction at {level}");
+    foreach (var level in new[] { null, "", "sky", "jyeffect", "unknown" })
+        Check(Gain(level, -8, 1) == 1f, "Unsupported and unknown tiers use unity gain");
+
+    Check(Gain("lossless", null, 1f) == 1f && Gain("lossless", float.NaN, 1f) == 1f &&
+          Gain("lossless", float.NegativeInfinity, 1f) == 1f, "Missing and invalid gain");
+    foreach (var peak in new float?[] { null, 0, -1, 4.1f, float.NaN, float.PositiveInfinity })
     {
-        for (int i = 0; i < quiet.Length; i++) quiet[i] = 0.04f * MathF.Sin(i * 0.05f);
-        norm.Process(quiet.AsSpan(), 2, 48000, normalize: true, volume: 1f);
+        Check(Gain("hires", 6, peak) == 1f, "Missing or invalid peak must prevent amplification");
+        Check(Math.Abs(Gain("hires", -6, peak) - Math.Pow(10, -6d / 20)) < 1e-6,
+            "Attenuation is allowed without peak data");
     }
-    Check(norm.CurrentGain > 1.8f, "Loudness normalizer boosts quiet tracks");
-    Check(quiet.All(s => MathF.Abs(s) <= 0.99f), "Peak limiter keeps samples below clipping ceiling");
-
-    norm.Reset();
-    var silence = new float[4800 * 2];
-    norm.Process(silence.AsSpan(), 2, 48000, normalize: true, volume: 1f);
-    Check(MathF.Abs(norm.CurrentGain - 1f) < 0.01f, "Noise gate leaves silence unboosted");
-    Console.WriteLine("PASS  Loudness normalization attenuation, boost, peak limiter and silence gate");
+    Check(Math.Abs(Gain("standard", 6, 0.5f) * 0.5f - Math.Pow(10, -1d / 20)) < 1e-6,
+        "Apply one dB of peak headroom");
+    Check(Math.Abs(Gain("lossless", -100, null) - Math.Pow(10, -24d / 20)) < 1e-6 &&
+          Math.Abs(Gain("lossless", 100, 0.1f) - Math.Pow(10, 12d / 20)) < 1e-6,
+        "Constrain provider gain to the supported range");
+    Console.WriteLine("PASS  NetEase per-stream gain, peak headroom and supported tiers");
 }

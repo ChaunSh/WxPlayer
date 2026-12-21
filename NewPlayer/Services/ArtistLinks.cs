@@ -13,6 +13,11 @@ internal sealed class ArtistLinks(Func<string, Task<TrackItem?>> songById, Func<
     private readonly Dictionary<string, long> _missing = new();
     public event Action<string>? AvailabilityChanged;
 
+    public void ClearCache()
+    {
+        _missing.Clear();
+    }
+
     public bool CanOpen(ArtistCredit artist)
     {
         if (!artist.HasName || !ArtistCredit.HasId(artist.Id)) return false;

@@ -90,8 +90,12 @@ public sealed class NeteaseService
             handler.Proxy = new WebProxy(proxy);
         }
         _currentProxy = proxy;
+        var prevApiClient = _api.HttpClient;
+        var prevUploadClient = _uploadClient;
         _api.HttpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
         _uploadClient = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(30) };
+        try { prevUploadClient?.Dispose(); } catch { }
+        try { prevApiClient?.Dispose(); } catch { }
     }
 
     private void PersistCookies()
@@ -774,12 +778,21 @@ public sealed class NeteaseService
         _ = GetSongQualityReportAsync(songId, durationMs);
     }
 
-    /// <summary>
-    /// Per-song quality availability & current-session permission check following HyPlayer-Quality/QualityCheck.cs:
-    /// 1) Builds exact catalog candidate tiers from SongMusicDetailApi (and SongDetailApi fallback + dt duration).
-    /// 2) Probes each existing tier via SongUrlApi under the current session and evaluates exact match vs downgrade/trial/no-resource.
-    /// Cached per (sessionVersion, songId) so opening the quality menu during playback is instant.
-    /// </summary>
+    public void ClearTransientCaches(bool expiredOnly = false)
+    {
+        if (!expiredOnly)
+        {
+            _qualityReportCache.Clear();
+            return;
+        }
+        foreach (var kv in _qualityReportCache)
+        {
+            if (kv.Value.IsFaulted || kv.Value.IsCanceled || (kv.Value.IsCompletedSuccessfully && kv.Value.Result.IsExpired))
+                _qualityReportCache.TryRemove(kv);
+        }
+    }
+
+    // Hover, keyboard focus and click share one set of tier probes per session and song.
     public Task<SongQualityReport> GetSongQualityReportAsync(string songId, long durationMs, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(songId))
@@ -787,6 +800,8 @@ public sealed class NeteaseService
 
         int ver = Volatile.Read(ref _sessionVersion);
         string cacheKey = $"{ver}:{songId}";
+        if (_qualityReportCache.Count > 24)
+            ClearTransientCaches(expiredOnly: true);
         if (_qualityReportCache.Count > 64)
             _qualityReportCache.Clear();
 
@@ -870,7 +885,7 @@ public sealed class NeteaseService
     }
 
     // Manual switches never use an old verdict or the normal player's standard-quality fallback.
-    internal async Task<(QualityResult Check, string? Url)> RequestQualitySwitchAsync(
+    internal async Task<(QualityResult Check, SongStream? Stream)> RequestQualitySwitchAsync(
         string songId, long durationMs, string level, CancellationToken ct)
     {
         int ver = Volatile.Read(ref _sessionVersion);
@@ -893,7 +908,7 @@ public sealed class NeteaseService
         return result;
     }
 
-    private async Task<(QualityResult Check, string? Url)> RequestTierAsync(
+    private async Task<(QualityResult Check, SongStream? Stream)> RequestTierAsync(
         string songId, long durationMs, string level, int sessionVer, CancellationToken ct)
     {
         var unknown = new QualityResult(songId, level, QualityState.Unknown);
@@ -908,10 +923,8 @@ public sealed class NeteaseService
             var check = SongQualityCheck.Evaluate(response, songId, durationMs, level);
             if (!check.CanSwitch) return (check, null);
             // Evaluate validated the unique matching ID, URL, level and trial flag.
-            var url = response!.SongUrls!.Single(x => x?.Id == songId).Url!;
-            if (_settings.Settings.DegradeHttp)
-                url = url.Replace("https://", "http://", StringComparison.OrdinalIgnoreCase);
-            return (check, url);
+            var item = response!.SongUrls!.Single(x => x?.Id == songId);
+            return (check, CreateSongStream(item, check.Returned));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { return (unknown, null); }
@@ -919,13 +932,13 @@ public sealed class NeteaseService
 
     private static void AddLevelsUpTo(HashSet<string> set, string maxLevel)
     {
-        string[] order = ["standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "sky", "jymaster"];
-        int idx = Array.FindIndex(order, x => string.Equals(x, maxLevel, StringComparison.OrdinalIgnoreCase));
+        var order = AudioQualityHelper.AllOptions;
+        int idx = AudioQualityHelper.IndexOf(maxLevel);
         if (idx < 0) return;
         // Standard..lossless are cumulative bitrate tiers; hires/jyeffect/sky/jymaster are specific formats.
         int baseMax = Math.Min(idx, 3);
-        for (int i = 0; i <= baseMax; i++) set.Add(order[i]);
-        set.Add(order[idx]);
+        for (int i = 0; i <= baseMax; i++) set.Add(order[i].Key);
+        set.Add(order[idx].Key);
     }
 
     private async Task<List<string>> FetchMusicQualityDetailAsync(string songId)
@@ -1240,12 +1253,13 @@ public sealed class NeteaseService
         return bundle;
     }
 
-    public async Task<List<TrackItem>> GetPersonalFmAsync(string mode = "DEFAULT")
+    public async Task<List<TrackItem>> GetPersonalFmAsync(string mode = "DEFAULT", CancellationToken ct = default)
     {
-        var res = await _api.RequestAsync(NeteaseApis.PersonalFmApi, new PersonalFmRequest { Mode = mode, Limit = 5 });
+        var res = await _api.RequestAsync(NeteaseApis.PersonalFmApi, new PersonalFmRequest { Mode = mode, Limit = 5 }, ct);
+        ct.ThrowIfCancellationRequested();
         if (res.IsSuccess && res.Value?.Items is { Length: > 0 } items)
         {
-            return items.Select(s => new TrackItem
+            return items.Where(s => !string.IsNullOrWhiteSpace(s?.Id)).Select(s => new TrackItem
             {
                 Id = s.Id ?? string.Empty,
                 Name = s.Name ?? string.Empty,
@@ -1255,6 +1269,7 @@ public sealed class NeteaseService
                 AlbumId = s.Album?.Id ?? string.Empty,
                 CoverUrl = s.Album?.PictureUrl ?? string.Empty,
                 DurationMs = s.Duration,
+                IsVip = s.Fee == 1,
                 RecommendReason = s.RecommendedReason
             }).ToList();
         }
@@ -1504,50 +1519,49 @@ public sealed class NeteaseService
         return res.IsSuccess;
     }
 
-    /// <summary>
-    /// Lazily resolves a fresh playable stream URL right before playback (SongUrlApi v1).
-    /// Falls back to standard quality if the preferred quality returns an empty URL.
-    /// </summary>
-    public async Task<(string? Url, string? ActualLevel, bool IsTrial, string? Error)> GetSongUrlAsync(string songId, string? qualityOverride = null, CancellationToken ct = default)
+    internal const string NoAllowedQuality = "首选音质及以下没有可用的未忽略音质，请调整音质设置。";
+    internal const string NoPlayableQuality = "该歌曲暂无可用播放链接（可能需要 VIP 权限或受版权限制）";
+
+    private SongStream CreateSongStream(SongUrlResponse.SongUrlItem item, string? actualLevel)
     {
-        var level = string.IsNullOrWhiteSpace(qualityOverride) ? _settings.Settings.PreferredQuality : qualityOverride;
-        var (url, actualLevel, isTrial, err) = await RequestSongUrlOnceAsync(songId, level, ct);
-        if (!string.IsNullOrWhiteSpace(url))
-            return (url, actualLevel, isTrial, null);
-
-        if (!string.Equals(level, "standard", StringComparison.OrdinalIgnoreCase))
-        {
-            return await RequestSongUrlOnceAsync(songId, "standard", ct);
-        }
-        return (null, null, false, err ?? "该歌曲暂无可用播放链接（可能需要 VIP 权限或受版权限制）");
-    }
-
-    private async Task<(string? Url, string? ActualLevel, bool IsTrial, string? Error)> RequestSongUrlOnceAsync(string songId, string level, CancellationToken ct)
-    {
-        var res = await _api.RequestAsync(NeteaseApis.SongUrlApi, new SongUrlRequest
-        {
-            Id = songId,
-            Level = level
-        }, ct);
-        if (!res.IsSuccess || res.Value?.SongUrls is null || res.Value.SongUrls.Length == 0)
-            return (null, null, false, res.Error?.Message);
-
-        var matches = res.Value.SongUrls.Where(x => x is not null && x.Id == songId).Take(2).ToArray();
-        if (matches.Length != 1)
-            return (null, null, false, res.Error?.Message);
-
-        var item = matches[0];
-        var url = item.Url;
-        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out _))
-            return (null, null, false, res.Error?.Message);
+        var url = item.Url!;
         if (_settings.Settings.DegradeHttp)
             url = url.Replace("https://", "http://", StringComparison.OrdinalIgnoreCase);
+        return new SongStream(url, actualLevel, item.FreeTrialInfo is not null, item.Gain, item.Peak);
+    }
 
-        // Bitrate alone cannot distinguish lossless, Hi-Res, master or a surround mix.
-        string? actualLevel = string.IsNullOrWhiteSpace(item.Level) ? null : item.Level.Trim();
-        bool isTrial = item.FreeTrialInfo is not null;
+    internal async Task<(SongStream? Stream, string? Error)> GetSongUrlAsync(
+        string songId, AudioQualityPreference preference, CancellationToken ct)
+    {
+        int version = Volatile.Read(ref _sessionVersion);
+        string? requested = preference.Preferred;
+        while (requested != null)
+        {
+            ct.ThrowIfCancellationRequested();
+            var res = await _api.RequestAsync(NeteaseApis.SongUrlApi,
+                new SongUrlRequest { Id = songId, Level = requested }, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (version != Volatile.Read(ref _sessionVersion))
+                return (null, "登录状态已变化，请重试。");
+            // A transport failure gives no information about availability at other levels.
+            if (!res.IsSuccess && res.Error is { ErrorCode: -500 or 429 or >= 500 } error)
+                return (null, error.Message);
 
-        return (url, actualLevel, isTrial, null);
+            var matches = res.IsSuccess
+                ? res.Value?.SongUrls?.Where(x => x is not null && x.Id == songId).Take(2).ToArray()
+                : null;
+            var item = matches is { Length: 1 } ? matches[0] : null;
+            string? actual = null;
+            if (item is { Code: 0 or (>= 200 and < 300) } && Uri.TryCreate(item.Url, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                actual = string.IsNullOrWhiteSpace(item.Level) ? null : item.Level.Trim();
+                if (!preference.IsIgnored(actual ?? requested))
+                    return (CreateSongStream(item, actual), null);
+            }
+            requested = preference.NextLower(requested, actual);
+        }
+        return (null, preference.HasIgnoredLevels ? NoAllowedQuality : NoPlayableQuality);
     }
 
     public async Task<ParsedLyrics> GetLyricsAsync(string songId, bool cachedOnly = false, CancellationToken ct = default)
@@ -1570,10 +1584,24 @@ public sealed class NeteaseService
         }
 
         if (cachedOnly) return (ParsedLyrics.Empty, true);
+        var dto = await FetchAndCacheLyricsAsync(songId, ct);
+        if (dto is null) return (ParsedLyrics.Empty, false);
+        ct.ThrowIfCancellationRequested();
+        return (LyricParser.Parse(dto.Lrc, dto.Tlyric, dto.Romalrc, dto.Yrc, dto.Ytlrc, dto.Yromalrc), true);
+    }
+
+    internal async Task PrefetchLyricsAsync(string songId, CancellationToken ct)
+    {
+        // Parsing builds all timed words and translations. Defer it until playback.
+        if (!ct.IsCancellationRequested && _cache.GetFreshLyricPath(songId) is null)
+            await FetchAndCacheLyricsAsync(songId, ct).ConfigureAwait(false);
+    }
+
+    private async Task<CachedLyricDto?> FetchAndCacheLyricsAsync(string songId, CancellationToken ct)
+    {
         var res = await _api.RequestAsync(NeteaseApis.LyricApi, new LyricRequest { Id = songId }, ct);
         ct.ThrowIfCancellationRequested();
-        if (!res.IsSuccess || res.Value is null)
-            return (ParsedLyrics.Empty, false);
+        if (!res.IsSuccess || res.Value is null) return null;
 
         var v = res.Value;
         var dto = new CachedLyricDto
@@ -1586,8 +1614,7 @@ public sealed class NeteaseService
             Yromalrc = v.YunRomajiLyric?.Lyric
         };
         _cache.SaveCachedLyrics(songId, dto);
-        ct.ThrowIfCancellationRequested();
-        return (LyricParser.Parse(dto.Lrc, dto.Tlyric, dto.Romalrc, dto.Yrc, dto.Ytlrc, dto.Yromalrc), true);
+        return dto;
     }
 
     private static TrackItem MapSong(EmittedSongDto s) => MapSong(s, null);

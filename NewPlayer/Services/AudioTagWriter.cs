@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 
@@ -124,7 +125,7 @@ public static class AudioTagWriter
                 if (magic[0] != 'f' || magic[1] != 'L' || magic[2] != 'a' || magic[3] != 'C')
                     return (false, "非标准 FLAC 容器");
 
-                var preservedBlocks = new List<(byte Type, byte[] Data)>();
+                var preservedBlocks = new List<(byte Type, long Offset, int Length)>();
                 bool isLast = false;
                 var header = new byte[4];
 
@@ -135,60 +136,69 @@ public static class AudioTagWriter
                     isLast = (header[0] & 0x80) != 0;
                     byte blockType = (byte)(header[0] & 0x7F);
                     int len = (header[1] << 16) | (header[2] << 8) | header[3];
-                    if (len < 0 || len > 32 * 1024 * 1024)
-                        return (false, "FLAC 元数据块长度异常");
+                    if (len > src.Length - src.Position)
+                        return (false, "FLAC 元数据块读取截断");
 
-                    // Drop old PADDING (1), VORBIS_COMMENT (4), PICTURE (6) so we write fresh ones
-                    if (blockType is 1 or 4 or 6)
-                    {
-                        src.Seek(len, SeekOrigin.Current);
-                    }
-                    else
-                    {
-                        var payload = new byte[len];
-                        if (len > 0 && await ReadExactAsync(src, payload, ct) < len)
-                            return (false, "FLAC 元数据块读取截断");
-                        preservedBlocks.Add((blockType, payload));
-                    }
+                    // Record ranges only. Padding, comments and artwork are replaced below.
+                    if (blockType is not (1 or 4 or 6))
+                        preservedBlocks.Add((blockType, src.Position, len));
+                    src.Seek(len, SeekOrigin.Current);
                 }
 
                 if (!preservedBlocks.Any(x => x.Type == 0))
                     return (false, "FLAC 缺少 STREAMINFO 块");
 
-                var newBlocks = new List<(byte Type, byte[] Data)>();
-                // STREAMINFO (type 0) MUST come first per FLAC specification
-                foreach (var b in preservedBlocks.Where(x => x.Type == 0))
-                    newBlocks.Add(b);
-                foreach (var b in preservedBlocks.Where(x => x.Type != 0))
-                    newBlocks.Add(b);
-
-                newBlocks.Add((4, BuildVorbisCommentBlock(meta)));
-
-                if (meta.CoverBytes is { Length: > 16 } cover)
-                    newBlocks.Add((6, BuildFlacPictureBlock(cover)));
-
-                // Trailing 4KB padding for future tag edits
-                newBlocks.Add((1, new byte[4096]));
-                newBlocks.RemoveAll(b => b.Data.Length > 0xFFFFFF); // FLAC 24-bit block length limit (16MB)
-
+                long audioStart = src.Position;
                 await using var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
                 await dst.WriteAsync(magic, ct);
 
-                for (int i = 0; i < newBlocks.Count; i++)
+                ValueTask WriteHeader(byte type, int length)
                 {
-                    var (type, data) = newBlocks[i];
-                    bool last = i == newBlocks.Count - 1;
-                    var bh = new byte[4];
-                    bh[0] = (byte)((last ? 0x80 : 0x00) | (type & 0x7F));
-                    bh[1] = (byte)((data.Length >> 16) & 0xFF);
-                    bh[2] = (byte)((data.Length >> 8) & 0xFF);
-                    bh[3] = (byte)(data.Length & 0xFF);
-                    await dst.WriteAsync(bh, ct);
-                    if (data.Length > 0)
-                        await dst.WriteAsync(data, ct);
+                    BinaryPrimitives.WriteUInt32BigEndian(header, ((uint)type << 24) | (uint)length);
+                    return dst.WriteAsync(header.AsMemory(), ct);
                 }
 
+                var buffer = ArrayPool<byte>.Shared.Rent(65536);
+                try
+                {
+                    // STREAMINFO must remain first. Preserve the other blocks in input order.
+                    foreach (var block in preservedBlocks.OrderBy(b => b.Type != 0))
+                    {
+                        await WriteHeader(block.Type, block.Length);
+                        src.Position = block.Offset;
+                        int remaining = block.Length;
+                        while (remaining > 0)
+                        {
+                            var part = buffer.AsMemory(0, Math.Min(remaining, buffer.Length));
+                            await src.ReadExactlyAsync(part, ct);
+                            await dst.WriteAsync(part, ct);
+                            remaining -= part.Length;
+                        }
+                    }
+                }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
+
+                var comments = BuildVorbisCommentBlock(meta);
+                if (comments.Length <= 0xFFFFFF)
+                {
+                    await WriteHeader(4, comments.Length);
+                    await dst.WriteAsync(comments, ct);
+                }
+                if (meta.CoverBytes is { Length: > 16 and <= 0xFFFFFF } cover)
+                {
+                    var picture = BuildFlacPictureHeader(cover);
+                    if (picture.Length + cover.Length <= 0xFFFFFF)
+                    {
+                        await WriteHeader(6, picture.Length + cover.Length);
+                        await dst.WriteAsync(picture, ct);
+                        await dst.WriteAsync(cover, ct);
+                    }
+                }
+                await WriteHeader(0x81, 4096); // Last block is PADDING.
+                await dst.WriteAsync(new byte[4096], ct);
+
                 // Stream all audio frames untouched
+                src.Position = audioStart;
                 await src.CopyToAsync(dst, 81920, ct);
             }
 
@@ -243,12 +253,12 @@ public static class AudioTagWriter
         s.Write(bytes);
     }
 
-    private static byte[] BuildFlacPictureBlock(byte[] coverBytes)
+    private static byte[] BuildFlacPictureHeader(byte[] coverBytes)
     {
         var (mime, width, height) = DetectImageInfo(coverBytes);
         var mimeBytes = Encoding.ASCII.GetBytes(mime);
 
-        using var ms = new MemoryStream(coverBytes.Length + 64);
+        using var ms = new MemoryStream(64);
         WriteUInt32BE(ms, 3); // Picture type 3 = Cover (front)
         WriteUInt32BE(ms, (uint)mimeBytes.Length);
         ms.Write(mimeBytes);
@@ -258,7 +268,6 @@ public static class AudioTagWriter
         WriteUInt32BE(ms, 24); // Color depth
         WriteUInt32BE(ms, 0);  // Indexed colors
         WriteUInt32BE(ms, (uint)coverBytes.Length);
-        ms.Write(coverBytes);
         return ms.ToArray();
     }
 
@@ -270,7 +279,7 @@ public static class AudioTagWriter
         var tempPath = filePath + ".tagging";
         try
         {
-            var id3Bytes = BuildId3v23Tag(meta);
+            var (prefix, cover) = BuildId3v23Tag(meta);
 
             await using (var src = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
             {
@@ -290,7 +299,8 @@ public static class AudioTagWriter
                 }
 
                 await using var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                await dst.WriteAsync(id3Bytes, ct);
+                await dst.WriteAsync(prefix, ct);
+                if (cover is not null) await dst.WriteAsync(cover, ct);
                 await src.CopyToAsync(dst, 81920, ct);
             }
 
@@ -310,9 +320,11 @@ public static class AudioTagWriter
         }
     }
 
-    private static byte[] BuildId3v23Tag(AudioTagMetadata meta)
+    private static (ReadOnlyMemory<byte> Prefix, byte[]? Cover) BuildId3v23Tag(AudioTagMetadata meta)
     {
         using var frames = new MemoryStream();
+        frames.SetLength(10);
+        frames.Position = 10;
 
         if (!string.IsNullOrWhiteSpace(meta.Title))
             WriteId3TextFrame(frames, "TIT2", meta.Title);
@@ -327,11 +339,11 @@ public static class AudioTagWriter
             WriteId3TextFrame(frames, "TRCK", meta.TrackNumber.ToString());
         if (!string.IsNullOrWhiteSpace(meta.Lyrics))
             WriteId3UsltFrame(frames, meta.Lyrics);
-        if (meta.CoverBytes is { Length: > 16 } cover)
-            WriteId3ApicFrame(frames, cover);
+        // APIC is the final frame, so the original image can follow the prefix directly.
+        var cover = meta.CoverBytes is { Length: > 16 } image ? image : null;
+        if (cover is not null) WriteId3ApicHeader(frames, cover);
 
-        var body = frames.ToArray();
-        var tag = new byte[10 + body.Length];
+        var tag = frames.GetBuffer();
         tag[0] = (byte)'I';
         tag[1] = (byte)'D';
         tag[2] = (byte)'3';
@@ -339,60 +351,49 @@ public static class AudioTagWriter
         tag[4] = 0;
         tag[5] = 0;
         // 4-byte synchsafe integer
-        int sz = body.Length;
+        int sz = checked((int)frames.Length - 10 + (cover?.Length ?? 0));
+        if (sz > 0x0FFFFFFF) throw new InvalidDataException("ID3 标签过大");
         tag[6] = (byte)((sz >> 21) & 0x7F);
         tag[7] = (byte)((sz >> 14) & 0x7F);
         tag[8] = (byte)((sz >> 7) & 0x7F);
         tag[9] = (byte)(sz & 0x7F);
-        Buffer.BlockCopy(body, 0, tag, 10, body.Length);
-        return tag;
+        return (tag.AsMemory(0, (int)frames.Length), cover);
     }
 
     private static void WriteId3TextFrame(Stream s, string frameId, string text)
     {
         var textBytes = Encoding.Unicode.GetBytes(text);
-        var payload = new byte[1 + 2 + textBytes.Length];
-        payload[0] = 0x01; // UTF-16 with BOM
-        payload[1] = 0xFF;
-        payload[2] = 0xFE;
-        Buffer.BlockCopy(textBytes, 0, payload, 3, textBytes.Length);
-        WriteId3Frame(s, frameId, payload);
+        WriteId3FrameHeader(s, frameId, 3 + textBytes.Length);
+        s.Write([0x01, 0xFF, 0xFE]); // UTF-16 with BOM
+        s.Write(textBytes);
     }
 
     private static void WriteId3UsltFrame(Stream s, string lyrics)
     {
         var lyricBytes = Encoding.Unicode.GetBytes(lyrics);
-        using var ms = new MemoryStream(lyricBytes.Length + 16);
-        ms.WriteByte(0x01); // UTF-16 with BOM
-        ms.Write("chi"u8);  // Language
-        ms.WriteByte(0xFF); ms.WriteByte(0xFE); // Empty description BOM + null terminator
-        ms.WriteByte(0x00); ms.WriteByte(0x00);
-        ms.WriteByte(0xFF); ms.WriteByte(0xFE); // Lyrics BOM
-        ms.Write(lyricBytes);
-        WriteId3Frame(s, "USLT", ms.ToArray());
+        WriteId3FrameHeader(s, "USLT", 10 + lyricBytes.Length);
+        s.WriteByte(0x01);
+        s.Write("chi"u8);
+        s.Write([0xFF, 0xFE, 0x00, 0x00, 0xFF, 0xFE]); // Empty description, then lyrics BOM.
+        s.Write(lyricBytes);
     }
 
-    private static void WriteId3ApicFrame(Stream s, byte[] coverBytes)
+    private static void WriteId3ApicHeader(Stream s, byte[] coverBytes)
     {
         var (mime, _, _) = DetectImageInfo(coverBytes);
         var mimeBytes = Encoding.ASCII.GetBytes(mime);
-        using var ms = new MemoryStream(coverBytes.Length + mimeBytes.Length + 8);
-        ms.WriteByte(0x00); // ISO-8859-1 encoding for MIME + description
-        ms.Write(mimeBytes);
-        ms.WriteByte(0x00); // Null-terminated MIME
-        ms.WriteByte(0x03); // Picture type 3 = Front Cover
-        ms.WriteByte(0x00); // Empty null-terminated description
-        ms.Write(coverBytes);
-        WriteId3Frame(s, "APIC", ms.ToArray());
+        WriteId3FrameHeader(s, "APIC", 4 + mimeBytes.Length + coverBytes.Length);
+        s.WriteByte(0x00);
+        s.Write(mimeBytes);
+        s.Write([0x00, 0x03, 0x00]); // MIME terminator, front cover, empty description.
     }
 
-    private static void WriteId3Frame(Stream s, string frameId, byte[] payload)
+    private static void WriteId3FrameHeader(Stream s, string frameId, int payloadLength)
     {
         s.Write(Encoding.ASCII.GetBytes(frameId));
-        WriteUInt32BE(s, (uint)payload.Length); // ID3v2.3 uses big-endian 32-bit frame size
+        WriteUInt32BE(s, (uint)payloadLength); // ID3v2.3 uses big-endian 32-bit frame size
         s.WriteByte(0);
         s.WriteByte(0);
-        s.Write(payload);
     }
 
     private static void WriteUInt32BE(Stream s, uint val)

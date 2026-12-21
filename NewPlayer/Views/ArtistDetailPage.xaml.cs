@@ -117,7 +117,7 @@ public sealed partial class ArtistDetailPage : Page
                 ArtistDescText.Text = info.BriefDesc;
                 ResetDesc();
                 if (!string.IsNullOrWhiteSpace(info.AvatarUrl))
-                    ArtistAvatar.ProfilePicture = new BitmapImage(new Uri(info.AvatarUrl + "?param=240y240"));
+                    ArtistAvatar.ProfilePicture = new BitmapImage { DecodePixelType = DecodePixelType.Logical, DecodePixelWidth = 240, UriSource = new Uri(ImageUrlHelper.Resize(info.AvatarUrl, 240)) };
             }
             _artistSubscribed = subTask.Result;
             UpdateSubscribeArtistButton();

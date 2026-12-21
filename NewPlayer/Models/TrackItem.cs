@@ -26,6 +26,15 @@ public static class AudioQualityHelper
         new("jymaster", "超清母带", "母带")
     ];
 
+    internal static int IndexOf(string? level)
+    {
+        if (string.IsNullOrWhiteSpace(level)) return -1;
+        for (int i = 0; i < AllOptions.Count; i++)
+            if (string.Equals(AllOptions[i].Key, level.Trim(), StringComparison.OrdinalIgnoreCase))
+                return i;
+        return -1;
+    }
+
     public static string ToChineseName(string? key) => key?.ToLowerInvariant() switch
     {
         "standard" => "标准音质",
@@ -54,6 +63,45 @@ public static class AudioQualityHelper
             _ => "标准"
         };
         return isTrial ? $"{label}·试听" : label;
+    }
+}
+
+// A request and its preload share one immutable snapshot, including the ignore list.
+internal readonly record struct AudioQualityPreference
+{
+    public string Preferred { get; }
+    private readonly int _ignored;
+    public bool HasIgnoredLevels => _ignored != 0;
+
+    public AudioQualityPreference(string? preferred, IEnumerable<string>? ignored, string fallback)
+    {
+        int index = AudioQualityHelper.IndexOf(preferred);
+        Preferred = index >= 0 ? AudioQualityHelper.AllOptions[index].Key : fallback;
+        if (ignored is null) return;
+        foreach (var level in ignored)
+        {
+            int i = AudioQualityHelper.IndexOf(level);
+            if (i >= 0) _ignored |= 1 << i;
+        }
+    }
+
+    public bool IsIgnored(string? level)
+    {
+        int i = AudioQualityHelper.IndexOf(level);
+        return i >= 0 && (_ignored & (1 << i)) != 0;
+    }
+
+    public string? NextLower(string requested, string? returned)
+    {
+        // The service may already have fallen several levels. Always move down,
+        // even when several consecutive requests return the same ignored format.
+        int from = AudioQualityHelper.IndexOf(requested);
+        int actual = AudioQualityHelper.IndexOf(returned);
+        if (actual >= 0) from = Math.Min(from, actual);
+        for (int i = from - 1; i >= 0; i--)
+            if ((_ignored & (1 << i)) == 0)
+                return AudioQualityHelper.AllOptions[i].Key;
+        return null;
     }
 }
 

@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>CA1416</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../NewPlayer/Models/AccentRgb.cs" Link="AccentRgb.cs" />
@@ -18,7 +20,8 @@
     <Compile Include="../../NewPlayer/Services/LyricParser.cs" Link="LyricParser.cs" />
     <Compile Include="../../NewPlayer/Controls/LyricFrameClock.cs" Link="LyricFrameClock.cs" />
     <Compile Include="../../NewPlayer/Controls/PlayerPaneState.cs" Link="PlayerPaneState.cs" />
-    <Compile Include="../../NewPlayer/Services/LoudnessNormalizer.cs" Link="LoudnessNormalizer.cs" />
+    <Compile Include="../../NewPlayer/Services/SongStream.cs" Link="SongStream.cs" />
+    <Compile Include="../../NewPlayer/Services/WasapiAudioEngine.cs" Link="WasapiAudioEngine.cs" />
     <Compile Include="../../NewPlayer/Models/LyricModels.cs" Link="LyricModels.cs" />
   </ItemGroup>
 </Project>

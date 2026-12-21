@@ -17,9 +17,9 @@ $stageAssetsDir = Join-Path $stageDir "Assets"
 New-Item -ItemType Directory -Path $stageAssetsDir -Force | Out-Null
 
 try {
-    # 1. Patch Identity Version (case-sensitive so <?xml version="1.0"?> is untouched)
+    # 1. Match the standalone Version attribute only, preserving MinVersion and the XML declaration.
     $manifestXml = Get-Content -LiteralPath $manifestSrc -Raw -Encoding UTF8
-    $manifestXml = $manifestXml -creplace 'Version="[^"]+"', "Version=`"$Version.0`""
+    $manifestXml = $manifestXml -creplace '\bVersion="[^"]+"', "Version=`"$Version.0`""
     [System.IO.File]::WriteAllText((Join-Path $stageDir "AppxManifest.xml"), $manifestXml, (New-Object System.Text.UTF8Encoding($false)))
 
     # 2. Copy all multi-DPI & unplated MSIX visual assets + compiled resources.pri so both

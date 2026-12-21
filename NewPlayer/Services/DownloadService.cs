@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
@@ -22,12 +23,18 @@ public sealed class DownloadService
     private readonly NeteaseService _netease;
     private readonly SettingsService _settings;
     private readonly DiskCacheService _cache;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(15) };
+    private readonly HttpClient _http = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45),
+        MaxConnectionsPerServer = 4
+    }) { Timeout = TimeSpan.FromMinutes(15) };
     private readonly SemaphoreSlim _concurrency = new(2, 2);
     private readonly object _listLock = new();
     private readonly string _historyPath;
 
     private DispatcherQueue? _uiDispatcher;
+    private bool _historyPending;
 
     public ObservableCollection<DownloadTaskItem> Tasks { get; } = [];
     public event Action<int>? ActiveCountChanged;
@@ -141,45 +148,62 @@ public sealed class DownloadService
 
     public async Task<(int Success, int Skipped, int Failed)> DownloadBatchAsync(IReadOnlyList<TrackItem> tracks)
     {
-        var jobs = new List<Task<(bool Ok, DownloadTaskStatus FinalStatus)>>();
-        foreach (var track in tracks)
+        var batch = new List<DownloadTaskItem>(tracks.Count);
+        var quality = _settings.Settings.DownloadQuality;
+        var label = AudioQualityHelper.ToChineseName(string.IsNullOrWhiteSpace(quality) ? "lossless" : quality);
+        lock (_listLock)
         {
-            bool alreadyActive;
+            var ids = Tasks.Where(t => t.IsActive).Select(t => t.Track.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var track in tracks)
+            {
+                if (!ids.Add(track.Id)) continue;
+                batch.Add(new DownloadTaskItem { Track = CloneTrack(track), QualityLabel = label });
+            }
+        }
+        if (batch.Count == 0) return (0, 0, 0);
+        RunOnUi(() =>
+        {
             lock (_listLock)
-                alreadyActive = Tasks.Any(t => t.Track.Id == track.Id && t.IsActive);
-            if (alreadyActive) continue;
+                foreach (var item in batch) Tasks.Insert(0, item);
+            NotifyActiveCount();
+        });
 
-            var desiredQuality = string.IsNullOrWhiteSpace(_settings.Settings.DownloadQuality)
-                ? "lossless"
-                : _settings.Settings.DownloadQuality;
-
-            var item = new DownloadTaskItem
+        // Only running downloads need a state machine, semaphore waiter and cancellation source.
+        int next = -1, ok = 0, skipped = 0, failed = 0;
+        async Task ProcessBatchAsync()
+        {
+            int index;
+            while ((index = Interlocked.Increment(ref next)) < batch.Count)
             {
-                Track = CloneTrack(track),
-                Status = DownloadTaskStatus.Queued,
-                QualityLabel = AudioQualityHelper.ToChineseName(desiredQuality),
-                StatusDetail = "等待下载...",
-                Cts = new CancellationTokenSource()
-            };
+                if (index > 0 && index % 32 == 0) await Task.Yield(); // Long runs of local duplicates.
+                var item = batch[index];
+                if (item.Status != DownloadTaskStatus.Queued || item.Cts is not null)
+                {
+                    Interlocked.Increment(ref failed); // Canceled or already retried separately.
+                    continue;
+                }
 
-            RunOnUi(() =>
-            {
-                lock (_listLock) Tasks.Insert(0, item);
-                NotifyActiveCount();
-            });
-
-            jobs.Add(ExecuteTaskAsync(item).ContinueWith(t => (t.Result.Ok, item.Status)));
+                item.Cts = new CancellationTokenSource();
+                await ExecuteTaskAsync(item);
+                if (item.Status == DownloadTaskStatus.Completed) Interlocked.Increment(ref ok);
+                else if (item.Status == DownloadTaskStatus.Skipped) Interlocked.Increment(ref skipped);
+                else Interlocked.Increment(ref failed);
+            }
         }
 
-        var results = await Task.WhenAll(jobs);
-        int ok = results.Count(r => r.FinalStatus == DownloadTaskStatus.Completed);
-        int skipped = results.Count(r => r.FinalStatus == DownloadTaskStatus.Skipped);
-        int failed = results.Count(r => r.FinalStatus is DownloadTaskStatus.Failed or DownloadTaskStatus.Canceled);
+        await Task.WhenAll(ProcessBatchAsync(), ProcessBatchAsync());
         return (ok, skipped, failed);
     }
 
     public void CancelTask(DownloadTaskItem item)
     {
+        if (item.Cts is null && item.Status == DownloadTaskStatus.Queued)
+        {
+            item.Status = DownloadTaskStatus.Canceled;
+            item.StatusDetail = "已取消下载";
+            ScheduleHistoryUpdate();
+            return;
+        }
         try { item.Cts?.Cancel(); } catch { }
     }
 
@@ -187,10 +211,7 @@ public sealed class DownloadService
     {
         List<DownloadTaskItem> active;
         lock (_listLock) active = Tasks.Where(t => t.IsActive).ToList();
-        foreach (var t in active)
-        {
-            try { t.Cts?.Cancel(); } catch { }
-        }
+        foreach (var t in active) CancelTask(t);
     }
 
     public void RetryTask(DownloadTaskItem item)
@@ -216,8 +237,7 @@ public sealed class DownloadService
         RunOnUi(() =>
         {
             lock (_listLock) Tasks.Remove(item);
-            NotifyActiveCount();
-            SaveTasks();
+            ScheduleHistoryUpdate();
         });
     }
 
@@ -233,13 +253,14 @@ public sealed class DownloadService
                         Tasks.RemoveAt(i);
                 }
             }
-            SaveTasks();
+            ScheduleHistoryUpdate();
         });
     }
 
     private async Task<(bool Ok, string Message)> ExecuteTaskAsync(DownloadTaskItem item)
     {
-        var ct = item.Cts?.Token ?? CancellationToken.None;
+        var cancellation = item.Cts;
+        var ct = cancellation?.Token ?? CancellationToken.None;
         string? tempPath = null;
         bool slotAcquired = false;
 
@@ -277,14 +298,12 @@ public sealed class DownloadService
                 item.StatusDetail = "正在解析音源链接...";
             });
 
-            var desiredQuality = string.IsNullOrWhiteSpace(_settings.Settings.DownloadQuality)
-                ? "lossless"
-                : _settings.Settings.DownloadQuality;
-
-            var (url, actualLevel, isTrial, err) = await _netease.GetSongUrlAsync(track.Id, desiredQuality);
+            var preference = _settings.Settings.DownloadQualityPreference;
+            var desiredQuality = preference.Preferred;
+            var (source, err) = await _netease.GetSongUrlAsync(track.Id, preference, ct);
             ct.ThrowIfCancellationRequested();
 
-            if (string.IsNullOrWhiteSpace(url))
+            if (source is null)
             {
                 var failMsg = $"下载失败《{track.Name}》：{err ?? "无法获取音频链接"}";
                 RunOnUi(() =>
@@ -296,6 +315,9 @@ public sealed class DownloadService
                 return (false, failMsg);
             }
 
+            var url = source.Location;
+            var actualLevel = source.ActualLevel;
+            bool isTrial = source.IsTrial;
             var desiredQualityName = AudioQualityHelper.ToChineseName(desiredQuality);
             var resolvedQualityName = string.IsNullOrWhiteSpace(actualLevel)
                 ? "未知音质"
@@ -377,46 +399,20 @@ public sealed class DownloadService
             });
 
             // Stream audio chunks to disk with throttled real-time UI progress updates
-            var buffer = new byte[81920];
-            long received = 0;
-            long lastUiTick = Environment.TickCount64;
-
-            await using (var remoteStream = await resp.Content.ReadAsStreamAsync(ct))
-            await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-            {
-                int n;
-                while ((n = await remoteStream.ReadAsync(buffer, ct)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, n), ct);
-                    received += n;
-
-                    long now = Environment.TickCount64;
-                    if (now - lastUiTick >= 100 || (totalBytes > 0 && received >= totalBytes))
-                    {
-                        lastUiTick = now;
-                        long snapRecv = received;
-                        double pct = totalBytes > 0 ? Math.Clamp(snapRecv * 100.0 / totalBytes, 0, 100) : 0;
-                        RunOnUi(() =>
-                        {
-                            item.BytesReceived = snapRecv;
-                            item.ProgressPercent = pct;
-                            item.StatusDetail = totalBytes > 0 ? $"下载中 {pct:F0}%" : "下载中...";
-                        });
-                    }
-                }
-            }
+            long received = await CopyAudioAsync(resp.Content, tempPath, item, totalBytes, ct);
+            ct.ThrowIfCancellationRequested();
 
             // Fetch lyrics once if needed for either .lrc export or embedded metadata
-            ParsedLyrics? parsedLyrics = null;
             string? lrcText = null;
             if (_settings.Settings.DownloadLyricsWithSong || _settings.Settings.EmbedMetadataAndCover)
             {
                 try
                 {
-                    parsedLyrics = await _netease.GetLyricsAsync(track.Id);
+                    var parsedLyrics = await _netease.GetLyricsAsync(track.Id, ct: ct);
                     if (parsedLyrics.Lines.Count > 0)
                         lrcText = FormatLrc(parsedLyrics);
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { }
             }
 
@@ -434,6 +430,7 @@ public sealed class DownloadService
                 });
 
                 byte[]? coverBytes = await FetchCoverBytesAsync(track.CoverUrl, ct);
+                ct.ThrowIfCancellationRequested();
                 coverEmbedded = AudioTagWriter.IsSupportedCoverImage(coverBytes);
                 var tagMeta = new AudioTagMetadata(
                     Title: track.Name,
@@ -454,6 +451,7 @@ public sealed class DownloadService
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
             // If overwriting/upgrading and existing file had a different extension, remove old file
             if (existingFile is not null &&
                 !string.Equals(existingFile, targetPath, StringComparison.OrdinalIgnoreCase) &&
@@ -528,10 +526,44 @@ public sealed class DownloadService
             if (slotAcquired) _concurrency.Release();
             RunOnUi(() =>
             {
-                NotifyActiveCount();
-                SaveTasks();
+                if (ReferenceEquals(item.Cts, cancellation)) item.Cts = null;
+                cancellation?.Dispose();
+                ScheduleHistoryUpdate();
             });
         }
+    }
+
+    private async Task<long> CopyAudioAsync(HttpContent content, string path, DownloadTaskItem item,
+        long totalBytes, CancellationToken ct)
+    {
+        await using var input = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None,
+            16384, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            long received = 0, lastUpdate = Environment.TickCount64;
+            int n;
+            while ((n = await input.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
+            {
+                await output.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+                received += n;
+                long now = Environment.TickCount64;
+                if (now - lastUpdate < 100) continue;
+                lastUpdate = now;
+                long snapshot = received;
+                RunOnUi(() =>
+                {
+                    if (item.Status != DownloadTaskStatus.Downloading || ct.IsCancellationRequested) return;
+                    double pct = totalBytes > 0 ? Math.Clamp(snapshot * 100.0 / totalBytes, 0, 100) : 0;
+                    item.BytesReceived = snapshot;
+                    item.ProgressPercent = pct;
+                    item.StatusDetail = totalBytes > 0 ? $"下载中 {pct:F0}%" : "下载中...";
+                });
+            }
+            return received;
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     private async Task<byte[]?> FetchCoverBytesAsync(string? coverUrl, CancellationToken ct)
@@ -551,6 +583,7 @@ public sealed class DownloadService
 
         foreach (var candidateUrl in new[] { ImageUrlHelper.Resize(coverUrl, 800), coverUrl })
         {
+            ct.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(candidateUrl) || !candidateUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 continue;
             try
@@ -641,8 +674,18 @@ public sealed class DownloadService
         catch { }
     }
 
-    private void SaveTasks()
+    private void ScheduleHistoryUpdate()
     {
+        if (_historyPending) return;
+        _historyPending = true;
+        if (_uiDispatcher?.TryEnqueue(FlushHistory) != true) FlushHistory();
+    }
+
+    internal void FlushHistory()
+    {
+        if (!_historyPending) return;
+        _historyPending = false;
+        NotifyActiveCount();
         try
         {
             List<DownloadTaskItem> snapshot;

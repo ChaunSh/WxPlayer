@@ -17,6 +17,9 @@ namespace NewPlayer.Controls;
 
 public sealed partial class TrackRow : UserControl
 {
+    private static readonly SolidColorBrush LikedHeartBrush = new(ColorHelper.FromArgb(255, 255, 82, 91));
+    private static readonly SolidColorBrush UnlikedHeartBrush = new(Colors.White);
+
     private TrackItem? _track;
     private ListView? _list;
     private TrackSelectionController? _selection;
@@ -40,6 +43,8 @@ public sealed partial class TrackRow : UserControl
         {
             if (_track == value) return;
             _track = value;
+            ImageLoader.Load(Cover, value?.CoverThumb, 100);
+            BindCredits();
             if (value is null) return;
             Number.Text = value.IndexText;
             Title.Text = value.Name;
@@ -50,9 +55,6 @@ public sealed partial class TrackRow : UserControl
             Share.IsEnabled = value.CanShare;
             Share.Opacity = value.CanShare ? 1.0 : 0.35;
             ToolTipService.SetToolTip(Share, value.CanShare ? "分享歌曲链接" : "未匹配到网易云歌曲，无法分享");
-            Cover.Source = null;
-            ImageLoader.Load(Cover, value.CoverThumb, 100);
-            BindCredits();
             UpdateSelectionVisual();
             UpdateActions();
         }
@@ -135,7 +137,7 @@ public sealed partial class TrackRow : UserControl
         if (!show || Track is null) return;
         bool liked = AppServices.Netease.LikedSongIds.Contains(Track.Id);
         Heart.Glyph = (string)Application.Current.Resources[liked ? "FluentFontIconHeart" : "FluentFontIconHeartRegular"];
-        Heart.Foreground = new SolidColorBrush(liked ? ColorHelper.FromArgb(255, 255, 82, 91) : Colors.White);
+        Heart.Foreground = liked ? LikedHeartBrush : UnlikedHeartBrush;
     }
 
     private void UpdateSelectionVisual()

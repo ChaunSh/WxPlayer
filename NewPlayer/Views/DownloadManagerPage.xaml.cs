@@ -9,6 +9,8 @@ namespace NewPlayer.Views;
 
 public sealed partial class DownloadManagerPage : Page
 {
+    private bool _refreshPending;
+
     public DownloadManagerPage()
     {
         InitializeComponent();
@@ -27,13 +29,23 @@ public sealed partial class DownloadManagerPage : Page
     {
         AppServices.Download.Tasks.CollectionChanged -= Tasks_CollectionChanged;
         AppServices.Download.ActiveCountChanged -= OnActiveCountChanged;
+        DownloadsListView.ItemsSource = null;
     }
 
     private void Tasks_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
-        DispatcherQueue.TryEnqueue(RefreshFilteredList);
+        ScheduleRefresh();
 
-    private void OnActiveCountChanged(int _) =>
-        DispatcherQueue.TryEnqueue(RefreshFilteredList);
+    private void OnActiveCountChanged(int _) => ScheduleRefresh();
+
+    private void ScheduleRefresh()
+    {
+        if (_refreshPending) return;
+        _refreshPending = DispatcherQueue.TryEnqueue(() =>
+        {
+            _refreshPending = false;
+            if (IsLoaded) RefreshFilteredList();
+        });
+    }
 
     private void FilterTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
@@ -42,10 +54,14 @@ public sealed partial class DownloadManagerPage : Page
 
     private void RefreshFilteredList()
     {
-        var all = AppServices.Download.Tasks.ToList();
-        int active = all.Count(t => t.IsActive);
-        int done = all.Count(t => t.Status == DownloadTaskStatus.Completed);
-        int skipped = all.Count(t => t.Status == DownloadTaskStatus.Skipped);
+        var all = AppServices.Download.Tasks;
+        int active = 0, done = 0, skipped = 0;
+        foreach (var task in all)
+        {
+            if (task.IsActive) active++;
+            else if (task.Status == DownloadTaskStatus.Completed) done++;
+            else if (task.Status == DownloadTaskStatus.Skipped) skipped++;
+        }
 
         SummaryText.Text = all.Count == 0
             ? string.Empty

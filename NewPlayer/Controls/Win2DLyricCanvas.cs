@@ -31,7 +31,7 @@ public sealed class Win2DLyricCanvas : UserControl
     private XamlRoot? _attachedRoot;
     private ListView? _textView;
     private int _textIndex = -2, _active = -1, _hover = -1;
-    private bool _open, _playing, _disposed, _pendingLayout, _hdrFailed;
+    private bool _open, _playing, _disposed, _pendingLayout, _hdrFailed, _followOnSeek;
     private double _rasterScale, _lastGesture, _sampleAt, _sampleMs;
     private double Now => _clock.Elapsed.TotalSeconds;
     private double PositionMs => _sampleMs + (_playing ? (Now - _sampleAt) * 1000 : 0);
@@ -78,8 +78,11 @@ public sealed class Win2DLyricCanvas : UserControl
         {
             int index = HitTest(e.GetPosition(_canvas).Y);
             if (index < 0 || index >= _lyrics.Lines.Count) return;
+            // Keep the tapped row onscreen until the player confirms the new
+            // time. Following the old clock first would scroll back and forth.
+            _followOnSeek = _scroll.Browsing && index != _active && SeekRequested is not null;
             SeekRequested?.Invoke(TimeSpan.FromMilliseconds(_lyrics.Lines[index].StartMs));
-            FollowPlayback();
+            if (!_followOnSeek) FollowPlayback();
             e.Handled = true;
         };
         _followTimer.Tick += (_, _) => ScheduleFollow();
@@ -187,26 +190,22 @@ public sealed class Win2DLyricCanvas : UserControl
         ShowLyricsContent = visible;
         _empty.Visibility = visible && _lyrics.Lines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!Visible) return;
-        if (_surface is LyricHdrView hdr)
+        if (visible)
         {
-            if (!visible)
-            {
-                EndBrowsing();
-                _hover = -1;
-                hdr.SetLyricsVisible(false);
-                return;
-            }
-            InvalidateStyle();
+            Resume();
             return;
         }
-        if (!visible)
+        // Keep the HDR backdrop alive without scheduling hidden lines or retaining glyphs.
+        if (_surface is LyricHdrView hdr)
         {
-            _surface?.Dispose();
-            _surface = null;
+            _lineTimer.Stop();
+            EndBrowsing();
+            _hover = -1;
+            hdr.SetLyricsVisible(false);
         }
         else
         {
-            InvalidateStyle();
+            Suspend(keepDisplay: true);
         }
     }
 
@@ -245,12 +244,13 @@ public sealed class Win2DLyricCanvas : UserControl
     {
         if (!Visible) return;
         if (_positionProvider != null) Sample(_positionProvider());
+        if (_followOnSeek) EndBrowsing();
         UpdateLine(PositionMs, true);
     }
 
     public void SamplePosition(TimeSpan position)
     {
-        if (!Visible) return;
+        if (!Visible || !ShowLyricsContent) return;
         double correction = position.TotalMilliseconds - PositionMs;
         Sample(position);
         // Keep the in-flight masks on the compositor. Rebuild only for a seek,
@@ -277,7 +277,7 @@ public sealed class Win2DLyricCanvas : UserControl
     private void ScheduleLine()
     {
         _lineTimer.Stop();
-        if (!_playing || !Visible || _active + 1 >= _lyrics.Lines.Count) return;
+        if (!_playing || !Visible || !ShowLyricsContent || _active + 1 >= _lyrics.Lines.Count) return;
         double delay = _lyrics.Lines[_active + 1].StartMs - PositionMs;
         _lineTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(delay, 1, 60000));
         _lineTimer.Start();
@@ -376,6 +376,7 @@ public sealed class Win2DLyricCanvas : UserControl
     internal void ScrollBy(int delta)
     {
         if (!Visible || _textView != null || _lyrics.Lines.Count == 0) return;
+        _followOnSeek = false;
         double now = Now;
         bool starting = !_scroll.Browsing;
         if (starting) _scroll.Track(_active, true);
@@ -408,6 +409,7 @@ public sealed class Win2DLyricCanvas : UserControl
 
     private void EndBrowsing()
     {
+        _followOnSeek = false;
         _followTimer.Stop();
         if (!_scroll.Browsing) return;
         _scroll.Follow();
