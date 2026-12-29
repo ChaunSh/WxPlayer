@@ -232,13 +232,12 @@ if (Test-Path -LiteralPath $msix) {
         if ($isAdmin -and (Test-Path -LiteralPath $cer)) {
             certutil -addstore TrustedPeople $cer | Out-Null
         }
-        # Remove older or mismatched-cert WxPlayer.App registrations before registering the new sparse MSIX
-        $existing = Get-AppxPackage -Name "WxPlayer.App" -ErrorAction SilentlyContinue
-        foreach ($pkg in $existing) {
-            try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop } catch {}
-        }
-        Add-AppxPackage -Path $msix -ExternalLocation ($AppDir + "\") -ForceApplicationShutdown -ErrorAction Stop
-    } catch {}
+        # Update the existing identity in place. Keep the previous registration if the upgrade fails.
+        Add-AppxPackage -Path $msix -ExternalLocation $AppDir -ErrorAction Stop
+    } catch {
+        Write-Warning "WxPlayer package registration failed: $($_.Exception.Message)"
+        exit 1
+    }
 }
 
 try {

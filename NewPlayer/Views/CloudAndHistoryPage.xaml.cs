@@ -206,7 +206,7 @@ public sealed partial class CloudAndHistoryPage : Page
         if (_tracks.Count > 0)
         {
             TagSource(_tracks);
-            _ = AppServices.Playback.PlayQueueAsync(_tracks, 0);
+            _ = AppServices.Playback.PlayQueueAsync(_tracks);
         }
     }
 

@@ -1,4 +1,3 @@
-using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -17,9 +16,6 @@ namespace NewPlayer.Controls;
 
 public sealed partial class TrackRow : UserControl
 {
-    private static readonly SolidColorBrush LikedHeartBrush = new(ColorHelper.FromArgb(255, 255, 82, 91));
-    private static readonly SolidColorBrush UnlikedHeartBrush = new(Colors.White);
-
     private TrackItem? _track;
     private ListView? _list;
     private TrackSelectionController? _selection;
@@ -66,6 +62,8 @@ public sealed partial class TrackRow : UserControl
         ShowQuickActions = false;
         Loaded += (_, _) =>
         {
+            AppServices.Netease.LikedSongsChanged += RefreshHeart;
+            RefreshHeart();
             DependencyObject? owner = this;
             while (owner is not null && owner is not ListView)
                 owner = VisualTreeHelper.GetParent(owner);
@@ -79,6 +77,7 @@ public sealed partial class TrackRow : UserControl
         };
         Unloaded += (_, _) =>
         {
+            AppServices.Netease.LikedSongsChanged -= RefreshHeart;
             if (_selection is not null)
             {
                 _selection.SelectionChanged -= UpdateSelectionVisual;
@@ -134,10 +133,13 @@ public sealed partial class TrackRow : UserControl
         HoverPlate.Opacity = show ? 1 : 0;
         Like.Visibility = Play.Visibility = Actions.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         Duration.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-        if (!show || Track is null) return;
-        bool liked = AppServices.Netease.LikedSongIds.Contains(Track.Id);
-        Heart.Glyph = (string)Application.Current.Resources[liked ? "FluentFontIconHeart" : "FluentFontIconHeartRegular"];
-        Heart.Foreground = liked ? LikedHeartBrush : UnlikedHeartBrush;
+        if (show) RefreshHeart();
+    }
+
+    private void RefreshHeart()
+    {
+        if (_hovered || _focused || _menuOpen)
+            SongHeart.Update(Like, Heart, Track, onDarkBackground: true);
     }
 
     private void UpdateSelectionVisual()
@@ -182,27 +184,15 @@ public sealed partial class TrackRow : UserControl
             var src = _selection?.SourceProvider?.Invoke();
             if (src is not null)
                 foreach (var t in tracks) t.Source = src;
-            _ = AppServices.Playback.PlayQueueAsync(tracks.ToList(), index);
+            _ = AppServices.Playback.PlayQueueAsync(tracks, index);
         }
     }
 
     private async void Like_Click(object sender, RoutedEventArgs e)
     {
         if (Track is not { } track) return;
-        if (!AppServices.Netease.IsLoggedIn)
-        {
-            App.MainWindowInstance?.ShowToast("请先扫码登录。", InfoBarSeverity.Warning);
-            return;
-        }
-        Like.IsEnabled = false;
-        try
-        {
-            if (!await AppServices.Netease.ToggleLikeSongAsync(track.Id))
-                App.MainWindowInstance?.ShowToast("未能更新红心状态。", InfoBarSeverity.Warning);
-            UpdateActions();
+        if (await SongHeart.ToggleAsync(track) && IsLoaded && ReferenceEquals(Track, track))
             Motion.Scale(Heart, 1, 280, 0.65f);
-        }
-        finally { Like.IsEnabled = true; }
     }
 
     private void Row_RightTapped(object sender, RightTappedRoutedEventArgs e)

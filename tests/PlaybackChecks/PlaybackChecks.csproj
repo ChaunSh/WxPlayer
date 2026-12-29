@@ -14,6 +14,7 @@
     <Compile Include="../../NewPlayer/Models/AppSettings.cs" Link="AppSettings.cs" />
     <Compile Include="../../NewPlayer/Services/JsonFile.cs" Link="JsonFile.cs" />
     <Compile Include="../../NewPlayer/Models/TrackItem.cs" Link="TrackItem.cs" />
+    <Compile Include="../../NewPlayer/Models/QueueRow.cs" Link="QueueRow.cs" />
     <Compile Include="../../NewPlayer/Services/ArtistLinks.cs" Link="ArtistLinks.cs" />
     <Compile Include="../../NewPlayer/Controls/LyricSweep.cs" Link="LyricSweep.cs" />
     <Compile Include="../../NewPlayer/Controls/LyricScroll.cs" Link="LyricScroll.cs" />
@@ -21,6 +22,8 @@
     <Compile Include="../../NewPlayer/Controls/LyricFrameClock.cs" Link="LyricFrameClock.cs" />
     <Compile Include="../../NewPlayer/Controls/PlayerPaneState.cs" Link="PlayerPaneState.cs" />
     <Compile Include="../../NewPlayer/Services/SongStream.cs" Link="SongStream.cs" />
+    <Compile Include="../../NewPlayer/Services/PlaybackQueue.cs" Link="PlaybackQueue.cs" />
+    <Compile Include="../../NewPlayer/Services/LikedSongsState.cs" Link="LikedSongsState.cs" />
     <Compile Include="../../NewPlayer/Services/WasapiAudioEngine.cs" Link="WasapiAudioEngine.cs" />
     <Compile Include="../../NewPlayer/Models/LyricModels.cs" Link="LyricModels.cs" />
   </ItemGroup>

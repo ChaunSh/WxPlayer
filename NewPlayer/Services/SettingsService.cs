@@ -51,6 +51,16 @@ public sealed class SettingsService
         SettingsChanged?.Invoke();
     }
 
+    // Playback changes have their own notifications. Avoid reapplying the theme,
+    // HDR surfaces and hotkeys every time a playback flyout closes.
+    internal void SavePlaybackSettings() => SaveJson(SettingsPath, Settings);
+
+    internal void SavePlaybackMode(PlaybackMode mode)
+    {
+        Settings.PlaybackMode = mode;
+        SavePlaybackSettings();
+    }
+
     public void NotifyDesktopLyricChanged(bool save = true)
     {
         if (save) SaveJson(SettingsPath, Settings);
@@ -87,16 +97,7 @@ public sealed class SettingsService
     public QueueSnapshot LoadQueue() =>
         LoadJson<QueueSnapshot>(QueuePath) ?? new QueueSnapshot();
 
-    public void SaveQueue(List<TrackItem> tracks, int currentIndex)
-    {
-        // Keep queue snapshot compact
-        var snapshot = new QueueSnapshot
-        {
-            Tracks = tracks.Skip(Math.Max(0, currentIndex - 499)).Take(500).ToList(),
-            CurrentIndex = Math.Min(currentIndex, 499)
-        };
-        SaveJson(QueuePath, snapshot);
-    }
+    internal void SaveQueue(PlaybackQueue queue) => SaveJson(QueuePath, queue.Snapshot());
 
     private T? LoadJson<T>(string path)
     {

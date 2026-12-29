@@ -577,7 +577,7 @@ public sealed partial class PlaylistDetailPage : Page
         if (_displayedTracks.Count > 0)
         {
             TagSource(_displayedTracks);
-            _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, 0);
+            _ = AppServices.Playback.PlayQueueAsync(_displayedTracks);
         }
     }
 
@@ -585,8 +585,7 @@ public sealed partial class PlaylistDetailPage : Page
     {
         if (_displayedTracks.Count == 0) return;
         TagSource(_displayedTracks);
-        AppServices.Playback.Mode = PlaybackMode.Shuffle;
-        _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, Random.Shared.Next(_displayedTracks.Count));
+        _ = AppServices.Playback.PlayQueueAsync(_displayedTracks, shuffle: true);
     }
 
     private void CopyLinkBtn_Click(object sender, RoutedEventArgs e)

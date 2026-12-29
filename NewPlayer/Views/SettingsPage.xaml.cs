@@ -179,7 +179,7 @@ public sealed partial class SettingsPage : Page
         AboutRepositories.ItemsSource = new RepositoryReference[]
         {
             new("HyPlayer.NeteaseProvider", "网易云音乐接口与数据模型", "HyPlayer/HyPlayer.NeteaseProvider"),
-            new("HyPlayer", "音质判断与响度均衡参考", "HyPlayer/HyPlayer"),
+            new("HyPlayer", "音质判断、响度均衡与红心收藏参考", "HyPlayer/HyPlayer"),
             new("HotLyric（热词）", "桌面歌词窗口、交互与主题", "cnbluefire/HotLyric"),
             new("BlueFire.Toolkit.WinUI3", "透明窗口与亚克力背景", "cnbluefire/BlueFire.Toolkit.WinUI3"),
             new("Win2D", "歌词与背景绘制", "microsoft/Win2D"),

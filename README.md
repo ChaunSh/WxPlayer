@@ -12,6 +12,8 @@
 
 ### 界面与播放体验
 
+- **随机播放**会打乱一次播放队列，之后按队列显示的顺序循环。播放中开启时保留当前歌曲与进度，退出随机播放时恢复原顺序。可以在队列中点歌、移除歌曲或插入下一首，原歌单顺序不变。
+- **红心收藏**参考 [HyPlayer 的红心操作](https://github.com/HyPlayer/HyPlayer/blob/ddda9f49d42221a5d96667bfa4e1a5e7926b4168/HyPlayer/Features/Account/Services/AuthService.cs#L262-L332) 和[网易云接口实现](https://github.com/HyPlayer/HyPlayer.NeteaseProvider/blob/c11cd1278ed0b3a232242eded7e6d14d1c9f8683/HyPlayer.NeteaseProvider/NeteaseProvider.ProviderContracts.cs#L219-L258)。同一账号的操作依次提交，成功后同步更新播放栏、沉浸页、歌曲列表和私人 FM。打开「我喜欢的音乐」时会根据红心列表核对歌曲，并保留已有歌曲的相对顺序。
 - **Fluent Design / Mica 视觉**：严格遵循 WinUI 3 设计规范与 LyricEase 布局风格，支持浅色 / 深色 / 跟随系统主题、实心 Fluent UI System 矢量图标、左侧可折叠导航栏与底部磨砂播放条。
 - **沉浸全屏播放页**从底部滑入，背景由模糊的专辑封面缓慢流动形成。歌词随演唱节奏逐行错开滚动，连续短句会接续上一句的滚动速度。当前句带有柔和辉光，有逐字时间信息时，辉光随演唱进度推进。可切换翻译和罗马音，歌词大小支持自适应或按 60% 至 180% 缩放。
 - **音质选择**支持从标准音质到超清母带的八个档位。在「设置 → 音频与播放」和「设置 → 下载」中可分别勾选要忽略的音质。先请求首选音质，首选不可用时逐档向下查找。如果实际返回的音质被忽略，则从它的下一档继续查找。预加载下一首时沿用播放设置。单曲和批量下载都遵循下载设置。

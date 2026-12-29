@@ -19,6 +19,7 @@ public sealed partial class PersonalFmPage : Page
         {
             AppServices.Playback.CurrentTrackChanged += OnTrackChanged;
             AppServices.Playback.PlaybackRequestChanged += UpdatePlayButton;
+            AppServices.Netease.LikedSongsChanged += RefreshHeart;
             SyncMode();
             RefreshFmUi();
         };
@@ -26,6 +27,7 @@ public sealed partial class PersonalFmPage : Page
         {
             AppServices.Playback.CurrentTrackChanged -= OnTrackChanged;
             AppServices.Playback.PlaybackRequestChanged -= UpdatePlayButton;
+            AppServices.Netease.LikedSongsChanged -= RefreshHeart;
         };
     }
 
@@ -56,7 +58,7 @@ public sealed partial class PersonalFmPage : Page
         var playback = AppServices.Playback;
         var track = playback.CurrentFmTrack;
         TrashBtn.IsEnabled = track is not null && !_sendingFeedback;
-        LikeBtn.IsEnabled = track is not null;
+        RefreshHeart();
         NextBtn.IsEnabled = playback.IsPersonalFmMode;
         FmTitle.Text = track?.Name ?? "点击下方开启私人 FM";
         FmArtist.Track = track;
@@ -114,11 +116,9 @@ public sealed partial class PersonalFmPage : Page
             _ = AppServices.Playback.NextAsync();
     }
 
-    private async void LikeBtn_Click(object sender, RoutedEventArgs e)
-    {
-        var cur = AppServices.Playback.CurrentFmTrack;
-        if (cur is null) return;
-        if (await AppServices.Netease.ToggleLikeSongAsync(cur.Id))
-            App.MainWindowInstance?.ShowToast("已更新红心状态。", InfoBarSeverity.Success);
-    }
+    private void RefreshHeart() =>
+        SongHeart.Update(LikeBtn, FmHeart, AppServices.Playback.CurrentFmTrack);
+
+    private async void LikeBtn_Click(object sender, RoutedEventArgs e) =>
+        await SongHeart.ToggleAsync(AppServices.Playback.CurrentFmTrack);
 }

@@ -31,8 +31,7 @@ public sealed class AudioPlaybackService : IDisposable
     private bool _resumeSource;
     private readonly DispatcherQueue _ui = DispatcherQueue.GetForCurrentThread();
     private volatile bool _disposed;
-    private readonly List<TrackItem> _queue = [];
-    private int _currentIndex = -1;
+    private readonly PlaybackQueue _queue = new();
     private bool _isPersonalFm;
     private string _fmMode = "DEFAULT";
     private CancellationTokenSource? _fmRequestCts;
@@ -46,7 +45,6 @@ public sealed class AudioPlaybackService : IDisposable
     private TimeSpan? _previewPosition;
     private TimeSpan? _pendingPlayerSeek;
     private (string Id, AudioQualityPreference Quality, SongStream Stream)? _currentPlayback;
-    private int _plannedNextIndex = -1;
     private int _streamRetryCount;
     private long _lastStreamFailure;
     private bool _playRequested;
@@ -55,9 +53,9 @@ public sealed class AudioPlaybackService : IDisposable
     private static readonly int[] ResourceRetryDelaysMs = [2000, 5000, 10000, 20000];
     private static readonly int[] StreamRetryDelaysMs = [1500, 3000, 6000];
 
-    public IReadOnlyList<TrackItem> Queue => _queue;
-    public int CurrentIndex => _currentIndex;
-    public TrackItem? CurrentTrack => (_currentIndex >= 0 && _currentIndex < _queue.Count) ? _queue[_currentIndex] : null;
+    public IReadOnlyList<TrackItem> Queue => _queue.Tracks;
+    public int CurrentIndex => _queue.CurrentIndex;
+    public TrackItem? CurrentTrack => CurrentIndex >= 0 && CurrentIndex < Queue.Count ? Queue[CurrentIndex] : null;
     public ParsedLyrics CurrentLyrics { get; private set; } = ParsedLyrics.Empty;
     public string? CurrentCoverLocalPath { get; private set; }
     public string? CurrentQualityLabel { get; private set; }
@@ -139,31 +137,37 @@ public sealed class AudioPlaybackService : IDisposable
         }
     }
 
+    private bool _volumeDirty;
+
     public double Volume
     {
-        get => _player.Volume;
+        get => _settings.Settings.Volume;
         set
         {
+            if (_disposed || IsExclusiveAudioActive || !double.IsFinite(value)) return;
             var clamped = Math.Clamp(value, 0, 1);
+            if (Math.Abs(clamped - Volume) < 0.000001) return;
             _player.Volume = clamped;
             if (_wasapi is { IsExclusive: false } w) w.Volume = (float)clamped;
             _settings.Settings.Volume = clamped;
-            VolumeChanged?.Invoke(clamped);
+            _volumeDirty = true;
+            VolumeChanged?.Invoke();
         }
     }
 
-    public PlaybackMode Mode
+    internal void FlushVolume()
     {
-        get => _settings.Settings.PlaybackMode;
-        set
-        {
-            _settings.Settings.PlaybackMode = value;
-            _settings.SaveSettings();
-            _plannedNextIndex = -1;
-            PlaybackModeChanged?.Invoke(value);
-            if (PlayRequested) SchedulePreloadNext();
-            else CancelPreload();
-        }
+        if (!_volumeDirty) return;
+        _settings.SavePlaybackSettings();
+        _volumeDirty = false;
+    }
+
+    public PlaybackMode Mode => _settings.Settings.PlaybackMode;
+
+    private void SavePlaybackMode(PlaybackMode mode)
+    {
+        if (Mode != mode) _settings.SavePlaybackMode(mode);
+        PlaybackModeChanged?.Invoke(mode);
     }
 
     public event Action<TrackItem?>? CurrentTrackChanged;
@@ -176,7 +180,7 @@ public sealed class AudioPlaybackService : IDisposable
     public event Action<string?>? CoverReady;
     public event Action? QueueChanged;
     public event Action<PlaybackMode>? PlaybackModeChanged;
-    public event Action<double>? VolumeChanged;
+    public event Action? VolumeChanged;
     public event Action<bool>? ExclusiveAudioStateChanged;
     public event Action<string>? PlaybackStatusMessage;
 
@@ -186,11 +190,12 @@ public sealed class AudioPlaybackService : IDisposable
         _settings = settings;
         _cache = cache;
 
+        _settings.Settings.Volume = double.IsFinite(settings.Settings.Volume) ? Math.Clamp(settings.Settings.Volume, 0, 1) : 0;
         _player = new MediaPlayer
         {
             AutoPlay = false,
             AudioCategory = MediaPlayerAudioCategory.Media,
-            Volume = Math.Clamp(_settings.Settings.Volume, 0, 1)
+            Volume = _settings.Settings.Volume
         };
 
         // Configure native SMTC (Windows hardware media keys & lockscreen/flyout display)
@@ -225,8 +230,9 @@ public sealed class AudioPlaybackService : IDisposable
         var saved = _settings.LoadQueue();
         if (saved.Tracks.Count > 0)
         {
-            _queue.AddRange(saved.Tracks);
-            _currentIndex = Math.Clamp(saved.CurrentIndex, 0, _queue.Count - 1);
+            // Older snapshots have no shuffle order. Persist the migration once.
+            if (_queue.Restore(saved, Mode == PlaybackMode.Shuffle))
+                _settings.SaveQueue(_queue);
             _previewPosition = TimeSpan.Zero;
         }
 
@@ -335,25 +341,20 @@ public sealed class AudioPlaybackService : IDisposable
         RefreshPreloadTarget();
     }
 
-    public async Task PlayQueueAsync(IEnumerable<TrackItem> tracks, int startIndex = 0, bool isPersonalFm = false)
+    public async Task PlayQueueAsync(IEnumerable<TrackItem> tracks, int? startIndex = null,
+        bool isPersonalFm = false, bool shuffle = false)
     {
         if (_disposed) return;
         CancelFmRequest();
-        // The caller may be replaying the current queue or a projection of it.
-        if (!ReferenceEquals(tracks, _queue))
-        {
-            var source = tracks as ICollection<TrackItem> ?? tracks.ToList();
-            _queue.Clear();
-            _queue.AddRange(source);
-        }
         _isPersonalFm = isPersonalFm;
-        if (_queue.Count == 0)
+        _queue.Replace(tracks, startIndex, !isPersonalFm && (shuffle || Mode == PlaybackMode.Shuffle));
+        if (Queue.Count == 0)
         {
             ClearQueue();
             return;
         }
 
-        _currentIndex = Math.Clamp(startIndex, 0, _queue.Count - 1);
+        if (shuffle && !isPersonalFm) SavePlaybackMode(PlaybackMode.Shuffle);
         QueueChanged?.Invoke();
         await LoadAndPlayCurrentAsync();
     }
@@ -420,15 +421,13 @@ public sealed class AudioPlaybackService : IDisposable
 
     public void EnqueueNext(TrackItem track)
     {
-        if (_queue.Count == 0)
+        if (Queue.Count == 0)
         {
             _ = PlayQueueAsync([track], 0);
             return;
         }
-        int insertAt = Math.Clamp(_currentIndex + 1, 0, _queue.Count);
-        _queue.Insert(insertAt, track);
-        _plannedNextIndex = -1;
-        _settings.SaveQueue(_queue, _currentIndex);
+        _queue.InsertNext(track);
+        _settings.SaveQueue(_queue);
         QueueChanged?.Invoke();
         if (PlayRequested) SchedulePreloadNext();
         else CancelPreload();
@@ -436,35 +435,30 @@ public sealed class AudioPlaybackService : IDisposable
 
     public async Task PlayIndexAsync(int index)
     {
-        if (index < 0 || index >= _queue.Count || _disposed) return;
+        if (index < 0 || index >= Queue.Count || _disposed) return;
         CancelFmRequest();
-        _currentIndex = index;
+        _queue.CurrentIndex = index;
         await LoadAndPlayCurrentAsync();
     }
 
     public void RemoveFromQueue(int index)
     {
-        if (index < 0 || index >= _queue.Count || _disposed) return;
+        if (index < 0 || index >= Queue.Count || _disposed) return;
+        bool removedCurrent = index == CurrentIndex;
         _queue.RemoveAt(index);
-        _plannedNextIndex = -1;
-        if (_queue.Count == 0)
+        if (Queue.Count == 0)
         {
             ClearQueue();
             return;
         }
-        else if (index < _currentIndex)
-        {
-            _currentIndex--;
-        }
-        else if (index == _currentIndex)
+        if (removedCurrent)
         {
             CancelFmRequest();
-            _currentIndex = Math.Min(_currentIndex, _queue.Count - 1);
             _ = LoadAndPlayCurrentAsync(startPlaying: PlayRequested);
             QueueChanged?.Invoke();
             return;
         }
-        _settings.SaveQueue(_queue, _currentIndex);
+        _settings.SaveQueue(_queue);
         QueueChanged?.Invoke();
         if (PlayRequested) SchedulePreloadNext();
         else CancelPreload();
@@ -474,8 +468,6 @@ public sealed class AudioPlaybackService : IDisposable
     {
         CancelFmRequest();
         _queue.Clear();
-        _currentIndex = -1;
-        _plannedNextIndex = -1;
         _previewPosition = null;
         _resumeSource = false;
         _exclusiveFallbackToShared = false;
@@ -495,7 +487,7 @@ public sealed class AudioPlaybackService : IDisposable
         CoverReady?.Invoke(null);
         _player.SystemMediaTransportControls.DisplayUpdater.ClearAll();
         _player.SystemMediaTransportControls.DisplayUpdater.Update();
-        _settings.SaveQueue(_queue, _currentIndex);
+        _settings.SaveQueue(_queue);
         QueueChanged?.Invoke();
         CurrentTrackChanged?.Invoke(null);
     }
@@ -574,33 +566,41 @@ public sealed class AudioPlaybackService : IDisposable
         _player.PlaybackSession.Position = target;
     }
 
-    public void SetPlaybackMode(PlaybackMode mode) => Mode = mode;
+    public void SetPlaybackMode(PlaybackMode mode)
+    {
+        bool reordered = !_isPersonalFm && _queue.SetShuffle(mode == PlaybackMode.Shuffle);
+        SavePlaybackMode(mode);
+        if (reordered)
+        {
+            _settings.SaveQueue(_queue);
+            QueueChanged?.Invoke();
+        }
+        if (PlayRequested) SchedulePreloadNext();
+        else CancelPreload();
+    }
 
-    public int IndexOf(TrackItem track) => _queue.IndexOf(track);
-
-    public void RemoveFromQueue(string trackId) => RemoveFromQueue(_queue.FindIndex(t => t.Id == trackId));
+    public void RemoveFromQueue(string trackId) => RemoveFromQueue(_queue.Tracks.FindIndex(t => t.Id == trackId));
 
     public void CyclePlaybackMode()
     {
-        Mode = Mode switch
+        SetPlaybackMode(Mode switch
         {
             PlaybackMode.Sequence => PlaybackMode.RepeatAll,
             PlaybackMode.RepeatAll => PlaybackMode.RepeatOne,
             PlaybackMode.RepeatOne => PlaybackMode.Shuffle,
             _ => PlaybackMode.Sequence
-        };
+        });
     }
 
     public void RefreshPreloadTarget()
     {
-        _plannedNextIndex = -1;
         if (IsPlaying) SchedulePreloadNext();
         else CancelPreload();
     }
 
     public async Task NextAsync(bool autoAdvance = false)
     {
-        if (_disposed || _queue.Count == 0) return;
+        if (_disposed || Queue.Count == 0) return;
         if (!autoAdvance) CancelFmRequest();
 
         bool skipVip = autoAdvance && _settings.Settings.SkipVipTracks;
@@ -619,66 +619,35 @@ public sealed class AudioPlaybackService : IDisposable
             return;
         }
 
-        if (_isPersonalFm)
+        int next = NextIndex(autoAdvance);
+        if (next < 0 && _isPersonalFm)
         {
-            int nextFm = FindNextIndex(skipVip, allowWrap: false);
-            if (nextFm >= 0)
+            if (_fmRequestCts is not null) return;
+            var previous = CurrentTrack;
+            var more = await FetchFmBatchAsync(_fmMode);
+            if (more is null || _disposed || !_isPersonalFm || CurrentTrack != previous) return;
+            if (more.Count == 0)
             {
-                _currentIndex = nextFm;
-                await LoadAndPlayCurrentAsync();
+                StopAutoAdvance("暂时没有更多私人 FM 歌曲。");
+                return;
             }
-            else
+            _queue.Tracks.AddRange(more);
+            QueueChanged?.Invoke();
+            next = NextIndex(autoAdvance);
+            if (next < 0)
             {
-                if (_fmRequestCts is not null) return;
-                var previous = CurrentTrack;
-                var more = await FetchFmBatchAsync(_fmMode);
-                if (more is null || _disposed || !_isPersonalFm || CurrentTrack != previous) return;
-                if (more.Count > 0)
-                {
-                    _queue.AddRange(more);
-                    QueueChanged?.Invoke();
-                    int candidate = FindNextIndex(skipVip, allowWrap: false);
-                    if (candidate < 0)
-                    {
-                        _settings.SaveQueue(_queue, _currentIndex);
-                        StopAutoAdvance("本批私人 FM 歌曲均为 VIP，已停止自动播放。");
-                        return;
-                    }
-                    _currentIndex = candidate;
-                    await LoadAndPlayCurrentAsync();
-                }
-                else StopAutoAdvance("暂时没有更多私人 FM 歌曲。");
+                _settings.SaveQueue(_queue);
+                StopAutoAdvance("本批私人 FM 歌曲均为 VIP，已停止自动播放。");
+                return;
             }
+        }
+
+        if (next < 0)
+        {
+            StopAutoAdvance(skipVip ? "队列中已无其他非 VIP 歌曲可自动播放。" : null);
             return;
         }
-
-        if (Mode == PlaybackMode.Shuffle && _queue.Count > 1)
-        {
-            bool plannedValid = _plannedNextIndex >= 0 && _plannedNextIndex < _queue.Count &&
-                                _plannedNextIndex != _currentIndex &&
-                                !(skipVip && _queue[_plannedNextIndex].IsVip);
-            int next = plannedValid ? _plannedNextIndex : PickRandomIndex(skipVip);
-            _plannedNextIndex = -1;
-            if (next < 0)
-            {
-                StopAutoAdvance(skipVip ? "队列中已无其他非 VIP 歌曲可自动播放。" : null);
-                return;
-            }
-            _currentIndex = next;
-        }
-        else
-        {
-            bool allowWrap = Mode == PlaybackMode.RepeatAll || !autoAdvance;
-            int next = FindNextIndex(skipVip, allowWrap);
-            _plannedNextIndex = -1;
-            if (next < 0)
-            {
-                StopAutoAdvance(skipVip ? "队列中已无非 VIP 歌曲可自动播放。" : null);
-                return;
-            }
-            _currentIndex = next;
-        }
-
+        _queue.CurrentIndex = next;
         await LoadAndPlayCurrentAsync();
     }
 
@@ -701,14 +670,14 @@ public sealed class AudioPlaybackService : IDisposable
 
     public async Task PreviousAsync()
     {
-        if (_disposed || _queue.Count == 0) return;
+        if (_disposed || Queue.Count == 0) return;
         CancelFmRequest();
         if (Position.TotalSeconds > 4)
         {
             Seek(TimeSpan.Zero);
             return;
         }
-        _currentIndex = _currentIndex > 0 ? _currentIndex - 1 : _queue.Count - 1;
+        _queue.CurrentIndex = _queue.PreviousIndex;
         await LoadAndPlayCurrentAsync();
     }
 
@@ -778,62 +747,8 @@ public sealed class AudioPlaybackService : IDisposable
         _stallCts = null;
     }
 
-    private int FindNextIndex(bool skipVip, bool allowWrap)
-    {
-        if (_queue.Count == 0) return -1;
-        for (int i = _currentIndex + 1; i < _queue.Count; i++)
-        {
-            if (!skipVip || !_queue[i].IsVip) return i;
-        }
-        if (allowWrap)
-        {
-            int limit = Math.Min(_currentIndex + 1, _queue.Count);
-            for (int i = 0; i < limit; i++)
-            {
-                if (!skipVip || !_queue[i].IsVip) return i;
-            }
-        }
-        return -1;
-    }
-
-    private int PickRandomIndex(bool skipVip = false)
-    {
-        if (_queue.Count <= 1) return skipVip ? -1 : _currentIndex;
-        if (!skipVip)
-        {
-            int next;
-            do { next = Random.Shared.Next(_queue.Count); } while (next == _currentIndex);
-            return next;
-        }
-        // Select uniformly without allocating an index list for large queues.
-        int count = 0;
-        for (int i = 0; i < _queue.Count; i++)
-            if (i != _currentIndex && !_queue[i].IsVip) count++;
-        if (count == 0) return -1;
-        int pick = Random.Shared.Next(count);
-        for (int i = 0; i < _queue.Count; i++)
-            if (i != _currentIndex && !_queue[i].IsVip && pick-- == 0) return i;
-        return -1;
-    }
-
-    private int PeekNextIndex()
-    {
-        if (_queue.Count == 0 || _currentIndex < 0) return -1;
-        bool skipVip = _settings.Settings.SkipVipTracks;
-        if (_isPersonalFm) return FindNextIndex(skipVip, allowWrap: false);
-        if (Mode == PlaybackMode.RepeatOne) return -1;
-        if (Mode == PlaybackMode.Shuffle)
-        {
-            if (_queue.Count <= 1) return -1;
-            bool plannedValid = _plannedNextIndex >= 0 && _plannedNextIndex < _queue.Count &&
-                                _plannedNextIndex != _currentIndex &&
-                                !(skipVip && _queue[_plannedNextIndex].IsVip);
-            if (!plannedValid)
-                _plannedNextIndex = PickRandomIndex(skipVip);
-            return _plannedNextIndex;
-        }
-        return FindNextIndex(skipVip, allowWrap: Mode == PlaybackMode.RepeatAll);
-    }
+    private int NextIndex(bool autoAdvance) =>
+        _queue.NextIndex(Mode, autoAdvance, _settings.Settings.SkipVipTracks, _isPersonalFm);
 
     private void ReleaseSource()
     {
@@ -1024,7 +939,6 @@ public sealed class AudioPlaybackService : IDisposable
         {
             _exclusiveFallbackToShared = false;
             _streamRetryCount = 0;
-            _plannedNextIndex = -1;
             _currentPlayback = null;
         }
         var preference = _settings.Settings.PlaybackQualityPreference;
@@ -1054,7 +968,7 @@ public sealed class AudioPlaybackService : IDisposable
 
         if (!isRetry)
         {
-            _settings.SaveQueue(_queue, _currentIndex);
+            _settings.SaveQueue(_queue);
             if (startPlaying) _settings.RecordHistory(track);
 
             CurrentLyrics = ParsedLyrics.Empty;
@@ -1174,7 +1088,7 @@ public sealed class AudioPlaybackService : IDisposable
                 _wasapi = engine;
                 UpdateSmtcMetadata(track, CurrentCoverLocalPath);
                 engine.Start(playUri, _settings.Settings.AudioDeviceId, exclusive, trackGain,
-                    exclusive ? 1.0f : (float)_player.Volume, resumePosition, wasapiBufferSeconds, PlayRequested);
+                    exclusive ? 1.0f : (float)Volume, resumePosition, wasapiBufferSeconds, PlayRequested);
                 // MF can block in Open or ReadSample before the render loop has a device.
                 if (PlayRequested && !engine.IsReady) StartStallWatch();
                 NotifyAudioOutput();
@@ -1345,13 +1259,13 @@ public sealed class AudioPlaybackService : IDisposable
     private void SchedulePreloadNext()
     {
         int nextIndex = !_disposed && _settings.Settings.PreloadNextTrack
-            ? PeekNextIndex() : -1;
-        if (nextIndex < 0 || nextIndex >= _queue.Count || nextIndex == _currentIndex)
+            ? NextIndex(autoAdvance: true) : -1;
+        if (nextIndex < 0 || nextIndex >= Queue.Count || nextIndex == CurrentIndex)
         {
             CancelPreload();
             return;
         }
-        var nextTrack = _queue[nextIndex];
+        var nextTrack = Queue[nextIndex];
         var preference = _settings.Settings.PlaybackQualityPreference;
         var target = (nextTrack.Id, preference);
         // MediaOpened, Playing and resume can all request the same download.
@@ -1485,6 +1399,7 @@ public sealed class AudioPlaybackService : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        FlushVolume();
         _disposed = true;
         CancelFmRequest();
         PlayRequested = false;

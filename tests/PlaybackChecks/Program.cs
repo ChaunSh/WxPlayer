@@ -275,6 +275,197 @@ pool.ShareAlbum(alternate);
 Check(ReferenceEquals(albumTrack.AlbumName, alternate.AlbumName) && alternate.CoverUrl == "other", "Album fields");
 Console.WriteLine("PASS  Playlist metadata reuse preserves alternate names and covers");
 
+{
+    var songs = Enumerable.Range(0, 32).Select(i => new TrackItem { Id = i.ToString() }).ToArray();
+    var queue = new PlaybackQueue();
+    queue.Replace(songs, 13, shuffle: false);
+    Check(queue.SetShuffle(true) && queue.CurrentIndex == 0 && queue.Tracks[0] == songs[13],
+        "Turning shuffle on keeps the current track at the head");
+    var order = queue.Tracks.ToArray();
+    Check(order.Length == songs.Length && order.ToHashSet().SetEquals(songs) &&
+          songs.Select((t, i) => t.Id == i.ToString()).All(same => same),
+        "Shuffle is a permutation and leaves the source playlist untouched");
+    Check(!queue.SetShuffle(true), "Selecting the same mode must not reshuffle");
+    for (int i = 0; i < order.Length * 2; i++)
+    {
+        int expected = (i + 1) % order.Length;
+        int next = queue.NextIndex(PlaybackMode.Shuffle, autoAdvance: true, skipVip: false);
+        Check(next == expected && queue.NextIndex(PlaybackMode.Shuffle, false, false) == next,
+            "Preloading, manual next and automatic advance agree across full rounds");
+        queue.CurrentIndex = next;
+        Check(queue.PreviousIndex == i % order.Length && queue.Tracks[next] == order[expected],
+            "Previous retraces the same shuffled order, including across wrap");
+    }
+
+    queue.Tracks[1].IsVip = true;
+    Check(queue.NextIndex(PlaybackMode.Shuffle, true, true) == 2 &&
+          queue.NextIndex(PlaybackMode.Shuffle, false, true) == 1,
+        "Skip VIP only on automatic advance");
+    var inserted = new TrackItem { Id = "inserted" };
+    queue.InsertNext(inserted);
+    Check(queue.Tracks[1] == inserted && queue.Tracks.Skip(2).SequenceEqual(order.Skip(1)),
+        "Play next does not reshuffle the remaining queue");
+    queue.CurrentIndex = 5;
+    var current = queue.Tracks[5];
+    var removed = queue.Tracks[2];
+    queue.RemoveAt(2);
+    Check(queue.Tracks[queue.CurrentIndex] == current, "Removing an earlier entry preserves current track");
+    var restored = new PlaybackQueue();
+    Check(!restored.Restore(queue.Snapshot(), shuffle: true) &&
+          restored.Tracks.SequenceEqual(queue.Tracks) && restored.CurrentIndex == queue.CurrentIndex,
+        "Restart continues the existing order");
+    restored.SetShuffle(false);
+    var expectedOrder = songs.ToList();
+    expectedOrder.Insert(14, inserted);
+    expectedOrder.Remove(removed);
+    Check(restored.Tracks.SequenceEqual(expectedOrder) && restored.Tracks[restored.CurrentIndex] == current,
+        "Leaving shuffle restores source order, including queue edits");
+
+    queue.Replace([songs[0], songs[1], songs[0]], 2, shuffle: true);
+    queue.SetShuffle(false);
+    Check(queue.CurrentIndex == 2 && queue.Tracks[2] == songs[0], "Restore the exact occurrence of a duplicate");
+    queue.Replace(songs, null, shuffle: true);
+    queue.CurrentIndex = queue.Tracks.Count - 1;
+    queue.RemoveAt(queue.CurrentIndex);
+    Check(queue.CurrentIndex == 0, "Removing last playing track wraps to first");
+    queue.Replace([songs[0]], 0, shuffle: true);
+    Check(queue.NextIndex(PlaybackMode.Shuffle, true, false) == -1, "No other track in a single-item queue");
+    queue.Clear();
+    Check(queue.CurrentIndex == -1 && queue.NextIndex(PlaybackMode.Shuffle, false, false) == -1,
+        "Clearing an empty or shuffled queue is safe");
+    queue.Replace(songs, songs.Length - 1, shuffle: false);
+    Check(queue.NextIndex(PlaybackMode.Sequence, true, false) == -1 &&
+          queue.NextIndex(PlaybackMode.RepeatAll, true, false) == 0 &&
+          queue.NextIndex(PlaybackMode.RepeatOne, true, false) == queue.CurrentIndex &&
+          queue.NextIndex(PlaybackMode.Shuffle, true, false, personalFm: true) == -1,
+        "Sequence, repeat and personal FM keep their own end-of-queue semantics");
+    Console.WriteLine("PASS  Stable shuffle, navigation, queue edits, restore and mode changes");
+}
+
+{
+    var tracks = Enumerable.Range(0, 187).Select(i => new TrackItem { Id = i.ToString() }).ToArray();
+    tracks[8] = tracks[164];
+    var queue = new PlaybackQueue();
+    queue.Replace(tracks, 164, shuffle: false);
+    var rows = QueueRow.Sync(null, queue.Tracks);
+    var originalRows = rows.ToArray();
+    int notifications = 0;
+    foreach (var row in rows)
+        row.PropertyChanged += (_, e) =>
+        {
+            Check(e.PropertyName == nameof(QueueRow.Track) && row.Matches(queue.Tracks), "Notify after updating a row");
+            notifications++;
+        };
+
+    for (int i = 0; i < 100; i++)
+    {
+        queue.SetShuffle(true);
+        Check(rows[0].Track == tracks[0] && !rows[0].Matches(queue.Tracks), "Ignore clicks until the new order is bound");
+        Check(QueueRow.Sync(rows, queue.Tracks) == rows && rows[0].Track == tracks[164], "Keep the queue view on shuffle");
+        queue.SetShuffle(false);
+        Check(QueueRow.Sync(rows, queue.Tracks) == rows && rows.SequenceEqual(originalRows) &&
+              rows.Select(r => r.Track).SequenceEqual(tracks), "Restore without rebuilding rows");
+        Check(queue.CurrentIndex == 164 && rows[164].Index == 164 && rows[8] != rows[164] &&
+              queue.NextIndex(PlaybackMode.RepeatAll, true, false) == 165, "Keep exact occurrence and next song");
+    }
+    int before = notifications;
+    QueueRow.Sync(rows, queue.Tracks);
+    Check(before > 0 && notifications == before, "An unchanged view must not notify");
+    queue.RemoveAt(164);
+    Check(!rows[164].Matches(queue.Tracks) && QueueRow.Sync(rows, queue.Tracks).Count == 186,
+        "Rebuild after a removal and reject the stale index");
+    queue.Clear();
+    Check(QueueRow.Sync(rows, queue.Tracks).Count == 0, "Clear visible queue");
+    Console.WriteLine("PASS  100 shuffle-to-repeat-all transitions with 187 rows and duplicate tracks");
+}
+
+{
+    long tick = 0;
+    int reads = 0, writes = 0, notifications = 0;
+    var response = new TaskCompletionSource<string[]?>();
+    var likes = new LikedSongsState(() => { reads++; return response.Task; }, () => notifications++, () => tick);
+    var firstRead = likes.RefreshAsync();
+    Check(likes.Ids is null && likes.RefreshAsync() == firstRead && reads == 1, "Unknown hearts and shared login read");
+    response.SetResult(["sg1", "1", " 2 ", "sg2", " ", "0", "al3"]);
+    Check(await firstRead && likes.Ids!.SetEquals(["1", "2"]), "Deduplicate bare and provider song IDs");
+    Check(LikedSongsState.SongId("sg123456789012") == "123456789012" &&
+          LikedSongsState.SongId("sg") is null && LikedSongsState.SongId(null) is null,
+          "Normalize only single-song IDs");
+    Check(await likes.RefreshAsync() && reads == 1, "Throttle frequent track changes");
+
+    tick += 31_000;
+    response = new();
+    var staleRead = likes.RefreshAsync();
+    var write = new TaskCompletionSource<bool>();
+    Task<bool> Send() { writes++; return write.Task; }
+    var edit = likes.EditAsync(["1"], false, Send);
+    Check(likes.IsPending("1") && !await likes.EditAsync(["1"], false, Send) && writes == 1,
+        "Ignore simultaneous clicks on the same song");
+    Check(likes.Ids!.Contains("1"), "Wait for server acknowledgment");
+    write.SetResult(true);
+    Check(await edit && !likes.IsPending("1") && !likes.Ids.Contains("1"), "Confirmed unlike");
+    response.SetResult(["1", "2"]);
+    Check(!await staleRead && !likes.Ids.Contains("1"), "A stale list cannot undo an edit");
+    Check(await likes.EditAsync(["3", "4"], true, () => Task.FromResult(true)) && likes.Ids.SetEquals(["2", "3", "4"]),
+        "Batch add to favorites");
+    Check(!await likes.EditAsync(["2"], false, () => throw new HttpRequestException()) &&
+          !likes.IsPending("2") && likes.Ids.Contains("2"), "Keep known state after a failed edit");
+    response = new();
+    response.SetResult(null);
+    var recheck = likes.RefreshAsync(force: true);
+    Check(recheck == likes.RefreshAsync(force: true) && !await recheck && likes.Ids.Count == 3 && reads == 3,
+        "Combine playlist opens with post-edit verification and preserve the last good snapshot on failure");
+    response = new();
+    response.SetResult(["sg1", "2", "5"]);
+    Check(await likes.RefreshAsync(force: true) && likes.Ids.SetEquals(["2", "3", "4", "5"]),
+        "A lagging list must preserve confirmed changes while merging other device edits");
+    Check(likes.OrderFavorites(["1", "sg5", "2", "3", "2"]).SequenceEqual(["4", "5", "2", "3"]),
+        "Favorites omit unliked tracks and keep the relative order of existing tracks");
+    tick += 10_001;
+    response = new();
+    response.SetResult([]);
+    Check(await likes.RefreshAsync(force: true) && likes.Ids.Count == 0, "A confirmed empty list clears hearts");
+    Check(likes.OrderFavorites(["1"]).Count == 0, "A confirmed empty list clears stale playlist entries");
+    response = new();
+    var oldAccount = likes.RefreshAsync(force: true);
+    likes.Close();
+    int beforeClose = notifications;
+    response.SetResult(["5"]);
+    Check(!await oldAccount && notifications == beforeClose && likes.Ids.Count == 0, "Discard results after logout");
+    Console.WriteLine("PASS  Heart state, cross-view clicks, playlist edits, stale replies, failed requests and logout");
+}
+
+{
+    var followed = new PlaylistSummary { CreatorId = "42" };
+    var favorites = new PlaylistSummary { CreatorId = "7" };
+    var own = new PlaylistSummary { CreatorId = "7" };
+    Check(LikedSongsState.MarkUserPlaylists([followed, favorites, own], "7") == favorites &&
+          !followed.IsOwned && favorites.IsLikedSongs && own.IsOwned && !own.IsLikedSongs,
+        "Only the first owned playlist is Favorites");
+    int reads = 0, sends = 0;
+    var likes = new LikedSongsState(() => { reads++; return Task.FromResult<string[]?>([]); }, () => { }, () => 0);
+    await likes.RefreshAsync();
+    var blocked = new TaskCompletionSource<bool>();
+    var firstEdit = likes.EditAsync(["101"], true, () => blocked.Task);
+    var nextEdit = likes.EditAsync(["102"], true, () => { sends++; return Task.FromResult(true); });
+    Check(sends == 0 && likes.IsPending("102"), "Different songs wait for earlier writes");
+    blocked.SetResult(true);
+    Check(await firstEdit && await nextEdit && sends == 1 && likes.Ids!.SetEquals(["101", "102"]),
+        "Queued edits preserve each song ID");
+    Check(await likes.EditAsync(["103"], true, () => ++sends == 2
+        ? throw new HttpRequestException() : Task.FromResult(true), retryTransient: true) &&
+        sends == 3 && likes.Ids!.Contains("103") && reads == 1, "Retry transient errors without reloading after success");
+    Check(!await likes.EditAsync(["103"], false, () => { sends++; return Task.FromResult(false); }, retryTransient: true)
+        && sends == 4 && likes.Ids!.Contains("103"), "Never retry a rejected write");
+    var active = new TaskCompletionSource<bool>();
+    var oldWrite = likes.EditAsync(["104"], true, () => active.Task);
+    var queued = likes.EditAsync(["105"], true, () => { sends++; return Task.FromResult(true); });
+    likes.Close();
+    active.SetResult(true);
+    Check(!await oldWrite && !await queued && sends == 4, "No queued writes or commits after logout");
+    Console.WriteLine("PASS  First owned playlist, serialized heart writes, bounded retries and account switching");
+}
+
 var scratch = Directory.CreateTempSubdirectory("WxPlayerChecks-");
 try
 {
@@ -284,6 +475,17 @@ try
     var snapshot = JsonFile.Read<QueueSnapshot>(path, opts)!;
     Check(snapshot.Tracks.Count == 500 && snapshot.CurrentIndex == 123 && snapshot.Tracks[499].Credits[0] == singer,
         "Large Unicode playback queue round trip");
+    var longQueue = new PlaybackQueue();
+    longQueue.Replace(Enumerable.Range(0, 1000).Select(i => new TrackItem { Id = i.ToString() }), null, shuffle: true);
+    longQueue.CurrentIndex = 600;
+    JsonFile.Write(path, longQueue.Snapshot(), opts);
+    var resumed = new PlaybackQueue();
+    resumed.Restore(JsonFile.Read<QueueSnapshot>(path, opts)!, shuffle: true);
+    Check(resumed.Tracks.Count == 500 && resumed.Tracks[resumed.CurrentIndex].Id == longQueue.Tracks[600].Id &&
+          resumed.Tracks[resumed.CurrentIndex + 1].Id == longQueue.Tracks[601].Id, "Preserve upcoming tracks in a bounded snapshot");
+    resumed.SetShuffle(false);
+    Check(resumed.Tracks.Select(t => int.Parse(t.Id)).SequenceEqual(resumed.Tracks.Select(t => int.Parse(t.Id)).Order()),
+        "Restore relative order of a truncated shuffled queue");
     JsonFile.Write(path, new AppSettings { EnableHdrLyrics = true, HdrLyricNits = 950, AudioBufferSeconds = 6, PreloadNextTrack = false }, opts);
     try { JsonFile.Write(path, double.NaN); } catch (ArgumentException) { }
     Check(JsonFile.Read<AppSettings>(path, opts) is { EnableHdrLyrics: true, HdrLyricNits: 950, AudioBufferSeconds: 6, PreloadNextTrack: false }

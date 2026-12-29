@@ -35,7 +35,11 @@ public sealed class NeteaseService
     private int _sessionVersion;
 
     public UserProfileInfo? CurrentUser { get; private set; }
-    public HashSet<string> LikedSongIds { get; } = new(StringComparer.Ordinal);
+    private LikedSongsState? _likes;
+    private LikedSongReader? _likeReader;
+    private Task<List<PlaylistSummary>>? _ownPlaylists;
+    public IReadOnlySet<string>? LikedSongIds => _likes?.Ids;
+    public bool IsLikePending(string id) => _likes?.IsPending(id) == true;
     public string? LikedSongsPlaylistId { get; private set; }
     public bool IsLoggedIn => CurrentUser is { IsAnonymous: false } && !string.IsNullOrEmpty(CurrentUser.UserId);
 
@@ -182,8 +186,10 @@ public sealed class NeteaseService
 
     public async Task<bool> RefreshLoginStatusAsync(CancellationToken ct = default)
     {
+        int version = Volatile.Read(ref _sessionVersion);
         var res = await _api.RequestAsync(NeteaseApis.LoginStatusApi, new LoginStatusRequest(), ct);
         ct.ThrowIfCancellationRequested();
+        if (version != Volatile.Read(ref _sessionVersion)) return false;
         PersistCookies();
         if (res.IsSuccess && res.Value?.Profile is { UserId: not null } profile)
         {
@@ -200,7 +206,7 @@ public sealed class NeteaseService
             };
             Interlocked.Increment(ref _sessionVersion);
             _qualityReportCache.Clear();
-            _ = LoadLikedSongsAsync();
+            ResetLikedSongs();
             AuthStateChanged?.Invoke();
             return !CurrentUser.IsAnonymous;
         }
@@ -208,6 +214,7 @@ public sealed class NeteaseService
         CurrentUser = null;
         Interlocked.Increment(ref _sessionVersion);
         _qualityReportCache.Clear();
+        ResetLikedSongs();
         AuthStateChanged?.Invoke();
         return false;
     }
@@ -225,44 +232,53 @@ public sealed class NeteaseService
         _vipLabelFetched = false;
         Interlocked.Increment(ref _sessionVersion);
         _qualityReportCache.Clear();
-        LikedSongIds.Clear();
-        LikedSongsPlaylistId = null;
+        ResetLikedSongs();
         AuthStateChanged?.Invoke();
-        LikedSongsChanged?.Invoke();
         if (_settings.Settings.AutoRegisterAnonymous)
             _ = RegisterAnonymousAsync();
     }
 
-    public async Task LoadLikedSongsAsync()
+    private void ResetLikedSongs()
     {
-        if (!IsLoggedIn || CurrentUser is null) return;
-        var res = await _api.RequestAsync(NeteaseApis.LikelistApi, new LikelistRequest { Uid = CurrentUser.UserId });
-        if (res.IsSuccess && res.Value?.TrackIds is not null)
+        _likes?.Close();
+        _likes = null;
+        _likeReader = null;
+        _ownPlaylists = null;
+        LikedSongsPlaylistId = null;
+        if (IsLoggedIn && CurrentUser is { UserId: var uid })
         {
-            LikedSongIds.Clear();
-            foreach (var id in res.Value.TrackIds) LikedSongIds.Add(id);
-            LikedSongsChanged?.Invoke();
+            int version = Volatile.Read(ref _sessionVersion);
+            _likeReader = new LikedSongReader(_api, uid, async () =>
+            {
+                if (version != Volatile.Read(ref _sessionVersion)) return null;
+                if (string.IsNullOrEmpty(LikedSongsPlaylistId)) await GetUserPlaylistsAsync();
+                return version == Volatile.Read(ref _sessionVersion) ? LikedSongsPlaylistId : null;
+            });
+            _likes = new LikedSongsState(_likeReader.ReadAsync, () => LikedSongsChanged?.Invoke(), () => Environment.TickCount64);
+            _ = _likes.RefreshAsync();
         }
+        LikedSongsChanged?.Invoke();
     }
 
-    public async Task<bool> ToggleLikeSongAsync(string songId)
+    public Task<bool> RefreshLikedSongsAsync(bool force = false) =>
+        _likes?.RefreshAsync(force) ?? Task.FromResult(false);
+
+    public Task<bool> ToggleLikeSongAsync(string songId)
     {
-        if (!IsLoggedIn || CurrentUser is null) return false;
-        bool willLike = !LikedSongIds.Contains(songId);
-        var res = await _api.RequestAsync(NeteaseApis.LikeApi, new LikeRequest
+        if (_likes is not { Ids: { } ids } likes || CurrentUser is not { } user ||
+            LikedSongsState.SongId(songId) is not { } id) return Task.FromResult(false);
+        // Capture both the song and requested value before waiting for earlier edits.
+        bool like = !ids.Contains(id);
+        return likes.EditAsync([id], like, async () =>
         {
-            TrackId = songId,
-            UserId = CurrentUser.UserId,
-            Like = willLike
-        });
-        if (res.IsSuccess)
-        {
-            if (willLike) LikedSongIds.Add(songId);
-            else LikedSongIds.Remove(songId);
-            LikedSongsChanged?.Invoke();
-            return true;
-        }
-        return false;
+            var res = await _api.RequestAsync(NeteaseApis.LikeApi, new LikeRequest
+            {
+                TrackId = id,
+                UserId = user.UserId,
+                Like = like
+            });
+            return res.IsSuccess && res.Value?.Code == 200;
+        }, retryTransient: true);
     }
 
     public async Task<List<TrackItem>> GetDailyRecommendSongsAsync(CancellationToken ct = default)
@@ -669,23 +685,38 @@ public sealed class NeteaseService
     {
         if (!IsLoggedIn || string.IsNullOrWhiteSpace(playlistId))
             return (false, "请先登录");
-        var validIds = trackIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToList();
+        var likes = playlistId == LikedSongsPlaylistId ? _likes : null;
+        var validIds = likes is null
+            ? trackIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToList()
+            : trackIds.Select(LikedSongsState.SongId).OfType<string>().Distinct().ToList();
         if (validIds.Count == 0)
             return (false, "没有可操作的有效歌曲");
 
-        const int chunkSize = 100;
-        for (int i = 0; i < validIds.Count; i += chunkSize)
+        int session = Volatile.Read(ref _sessionVersion);
+        string? error = null;
+        async Task<bool> SendAsync()
         {
-            var chunk = validIds.Skip(i).Take(chunkSize).ToList();
-            var res = await _api.RequestAsync(NeteaseApis.PlaylistTracksEditApi, new PlaylistTracksEditRequest
+            foreach (var chunk in validIds.Chunk(100))
             {
-                PlaylistId = playlistId,
-                IdList = chunk,
-                IsAdd = isAdd
-            });
-            if (!res.IsSuccess)
-                return (false, res.Error?.Message ?? (isAdd ? "添加到歌单失败" : "从歌单移除失败"));
+                if (session != Volatile.Read(ref _sessionVersion)) return false;
+                var res = await _api.RequestAsync(NeteaseApis.PlaylistTracksEditApi, new PlaylistTracksEditRequest
+                {
+                    PlaylistId = playlistId,
+                    IdList = chunk.ToList(),
+                    IsAdd = isAdd
+                });
+                if (!res.IsSuccess || res.Value?.Code != 200)
+                {
+                    error = res.Error?.Message;
+                    return false;
+                }
+            }
+            return session == Volatile.Read(ref _sessionVersion);
         }
+        bool ok = likes is not null
+            ? await likes.EditAsync(validIds, isAdd, SendAsync)
+            : await SendAsync();
+        if (!ok) return (false, error ?? (isAdd ? "添加到歌单失败" : "从歌单移除失败"));
         UserPlaylistsChanged?.Invoke();
         return (true, null);
     }
@@ -981,29 +1012,27 @@ public sealed class NeteaseService
     public async Task<List<PlaylistSummary>> GetUserPlaylistsAsync()
     {
         if (!IsLoggedIn || CurrentUser is null) return [];
-        return await GetPlaylistsForUserAsync(CurrentUser.UserId);
+        if (_ownPlaylists is not null) return await _ownPlaylists;
+        var request = _ownPlaylists = GetPlaylistsForUserAsync(CurrentUser.UserId);
+        try { return await request; }
+        finally { if (request == _ownPlaylists) _ownPlaylists = null; }
     }
 
     public async Task<List<PlaylistSummary>> GetPlaylistsForUserAsync(string userId)
     {
+        int version = Volatile.Read(ref _sessionVersion);
         var res = await _api.RequestAsync(NeteaseApis.UserPlaylistApi, new UserPlaylistRequest
         {
             Uid = userId,
             Limit = 200,
             Offset = 0
         });
-        if (res.IsSuccess && res.Value?.Playlists is { Length: > 0 } list)
+        if (version != Volatile.Read(ref _sessionVersion)) return [];
+        if (res.IsSuccess && res.Value?.Playlists is { } list)
         {
-            var result = list.Select((p, idx) =>
-            {
-                var item = MapPlaylist(p);
-                item.IsOwned = p.Creator?.UserId == userId;
-                item.IsLikedSongs = idx == 0 && item.IsOwned;
-                return item;
-            }).ToList();
-
-            var liked = result.FirstOrDefault(x => x.IsLikedSongs);
-            if (liked is not null && userId == CurrentUser?.UserId) LikedSongsPlaylistId = liked.Id;
+            var result = list.Select(MapPlaylist).ToList();
+            var liked = LikedSongsState.MarkUserPlaylists(result, userId);
+            if (userId == CurrentUser?.UserId) LikedSongsPlaylistId = liked?.Id;
             return result;
         }
         return [];
@@ -1011,12 +1040,14 @@ public sealed class NeteaseService
 
     public async Task<(PlaylistSummary? Info, List<TrackItem> Tracks)> GetPlaylistDetailAsync(string playlistId, CancellationToken ct = default)
     {
-        var res = await _api.RequestAsync(NeteaseApis.PlaylistTracksGetApi, new PlaylistTracksGetRequest { Id = playlistId }, ct).ConfigureAwait(false);
+        var likes = playlistId == LikedSongsPlaylistId ? _likes : null;
+        var reader = _likeReader;
+        var refresh = likes?.RefreshAsync(force: true);
+        var pl = likes is not null && reader is not null
+            ? await reader.GetPlaylistAsync(playlistId).WaitAsync(ct)
+            : await LikedSongReader.FetchPlaylistAsync(_api, playlistId, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        if (!res.IsSuccess || res.Value?.Playlist is null)
-            return (null, []);
-
-        var pl = res.Value.Playlist;
+        if (pl is null || (likes is not null && likes != _likes)) return (null, []);
         var summary = MapPlaylist(pl);
         summary.IsChart = !string.IsNullOrWhiteSpace(pl.ToplistType) || pl.SpecialType == 10;
         summary.TitleImageUrl = pl.TitleImageUrl;
@@ -1024,9 +1055,16 @@ public sealed class NeteaseService
                 !string.IsNullOrWhiteSpace(u.Nickname) && u.UserId != summary.CreatorId)
             .Select(u => new UserProfileInfo { UserId = u.UserId!, Nickname = u.Nickname! }).ToArray() ?? [];
         var ids = pl.TrackIds?.Select(t => t.Id).Where(id => !string.IsNullOrWhiteSpace(id)).ToList() ?? [];
+        if (likes is not null && refresh is not null && summary.Id == playlistId && summary.CreatorId == CurrentUser?.UserId)
+        {
+            bool synced = await refresh.WaitAsync(ct);
+            if (likes != _likes) return (null, []);
+            if (synced) ids = likes.OrderFavorites(ids);
+        }
         if (ids.Count == 0) return (summary, []);
 
-        var tracks = AssignIndices(await GetSongsByIdsAsync(ids, ct).ConfigureAwait(false));
+        var tracks = AssignIndices(await GetSongsByIdsAsync(ids, ct).ConfigureAwait(likes is not null));
+        if (likes is not null && likes != _likes) return (null, []);
         return (summary, tracks);
     }
 

@@ -92,8 +92,7 @@ public sealed partial class PlaylistCard : UserControl
                 App.MainWindowInstance?.ShowToast("歌单中暂无可播放的歌曲。", InfoBarSeverity.Warning);
                 return;
             }
-            if (shuffle) AppServices.Playback.Mode = PlaybackMode.Shuffle;
-            await AppServices.Playback.PlayQueueAsync(songs, shuffle ? Random.Shared.Next(songs.Count) : 0);
+            await AppServices.Playback.PlayQueueAsync(songs, shuffle: shuffle);
         }
         catch (Exception ex) { App.MainWindowInstance?.ShowToast($"歌单播放失败，{ex.Message}", InfoBarSeverity.Warning); }
         finally { _busy = false; UpdateActions(); }

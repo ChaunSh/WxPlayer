@@ -36,10 +36,9 @@ public sealed partial class MainWindow : Window
     private PlaybackDetailPage? _playerView;
     private readonly PlaybackTimeline _timeline;
     private readonly DispatcherTimer _toastTimer = new();
-    private bool _queueDirty = true;
+    private readonly QueueListBinding _queueBinding;
     private bool _windowVisible = true;
     private bool _isRealExit;
-    private bool _suppressVolumeEvent;
     private bool _suppressNavEvent;
     private UIElement? _popupKeyRoot;
 
@@ -47,6 +46,7 @@ public sealed partial class MainWindow : Window
     {
         AppAccent.Apply(AppServices.Settings.Settings.AccentColor);
         InitializeComponent();
+        _queueBinding = new QueueListBinding(QueueListView);
 
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
         ExtendsContentIntoTitleBar = true;
@@ -74,6 +74,11 @@ public sealed partial class MainWindow : Window
         ConfigureAppWindow();
         RootLayout.ActualThemeChanged += (_, _) => ApplyThemeFromSettings();
         VisibilityChanged += (_, args) => SetWindowVisible(args.Visible);
+        Activated += (_, args) =>
+        {
+            if (!_isRealExit && args.WindowActivationState != WindowActivationState.Deactivated)
+                _ = AppServices.Netease.RefreshLikedSongsAsync();
+        };
         Closed += (_, _) => Shutdown();
         AppServices.Download.AttachUiDispatcher(DispatcherQueue);
         AppServices.Download.ActiveCountChanged += count => DispatcherQueue.TryEnqueue(() =>
@@ -87,18 +92,9 @@ public sealed partial class MainWindow : Window
         AppServices.Playback.RestorePreview();
         var queueFlyout = (Flyout)QueueBtn.Flyout;
         queueFlyout.Opening += (_, _) => BindBarQueue();
-        queueFlyout.Closed += (_, _) =>
-        {
-            QueueListView.ItemsSource = null;
-            _queueDirty = true;
-        };
+        queueFlyout.Closed += (_, _) => _queueBinding.Clear();
 
-        _suppressVolumeEvent = true;
-        BarVolumeSlider.Value = AppServices.Playback.Volume * 100.0;
-        BarVolumeText.Text = $"{(int)Math.Round(BarVolumeSlider.Value)}";
-        UpdateVolumeGlyph(BarVolumeSlider.Value);
-        _suppressVolumeEvent = false;
-        UpdateVolumeControlEnabled(AppServices.Playback.IsExclusiveAudioActive);
+        VolumeControl.Attach(BarVolumeBtn, BarVolumeSlider, BarVolumeText, BarVolumeIcon);
         UpdatePlaybackModeIcon(AppServices.Playback.Mode);
         RefreshQueueList();
         SyncDesktopLyricWindow();
@@ -351,7 +347,7 @@ public sealed partial class MainWindow : Window
             _ = RefreshSidebarPlaylistsAsync();
         });
         AppServices.Netease.UserPlaylistsChanged += () => DispatcherQueue.TryEnqueue(() => _ = RefreshSidebarPlaylistsAsync());
-        AppServices.Netease.LikedSongsChanged += () => DispatcherQueue.TryEnqueue(RefreshLikeIcon);
+        AppServices.Netease.LikedSongsChanged += RefreshLikeIcon;
 
         AppServices.Playback.CurrentTrackChanged += track => DispatcherQueue.TryEnqueue(() => OnCurrentTrackChanged(track));
         AppServices.Playback.PlaybackRequestChanged += () => DispatcherQueue.TryEnqueue(UpdatePlayPauseGlyph);
@@ -362,16 +358,6 @@ public sealed partial class MainWindow : Window
         AppServices.Playback.SeekCompleted += () => DispatcherQueue.TryEnqueue(SyncProgress);
         AppServices.Playback.QueueChanged += () => DispatcherQueue.TryEnqueue(RefreshQueueList);
         AppServices.Playback.PlaybackModeChanged += mode => DispatcherQueue.TryEnqueue(() => UpdatePlaybackModeIcon(mode));
-        AppServices.Playback.VolumeChanged += v => DispatcherQueue.TryEnqueue(() =>
-        {
-            _suppressVolumeEvent = true;
-            BarVolumeSlider.Value = v * 100.0;
-            BarVolumeText.Text = $"{(int)Math.Round(BarVolumeSlider.Value)}";
-            UpdateVolumeGlyph(BarVolumeSlider.Value);
-            _suppressVolumeEvent = false;
-        });
-        AppServices.Playback.ExclusiveAudioStateChanged += exclusive => DispatcherQueue.TryEnqueue(() =>
-            UpdateVolumeControlEnabled(exclusive));
         AppServices.Playback.PlaybackStatusMessage += msg => DispatcherQueue.TryEnqueue(() => ShowToast(msg, InfoBarSeverity.Warning));
 
         AppServices.Settings.SettingsChanged += () => DispatcherQueue.TryEnqueue(() =>
@@ -580,11 +566,7 @@ public sealed partial class MainWindow : Window
         if (_isRealExit) return;
         // A minimized immersive page is still open, but its media can be recreated on restore.
         _playerView?.ReleaseStaleMedia(force: true);
-        if (!QueueBtn.Flyout.IsOpen)
-        {
-            QueueListView.ItemsSource = null;
-            _queueDirty = true;
-        }
+        if (!QueueBtn.Flyout.IsOpen) _queueBinding.Clear();
         AppServices.Netease.ClearTransientCaches(expiredOnly: true);
         if (trimWorkingSet)
         {
@@ -615,11 +597,7 @@ public sealed partial class MainWindow : Window
         if (!_isImmersiveOpen)
             _playerView?.ReleaseStaleMedia(force: true);
 
-        if (!QueueBtn.Flyout.IsOpen)
-        {
-            QueueListView.ItemsSource = null;
-            _queueDirty = true;
-        }
+        if (!QueueBtn.Flyout.IsOpen) _queueBinding.Clear();
 
         AppServices.Netease.ClearTransientCaches(expiredOnly: false);
         AppServices.Artists.ClearCache();
@@ -899,16 +877,9 @@ public sealed partial class MainWindow : Window
         AppServices.Badge.UpdateState(state);
     }
 
-    private void UpdateVolumeGlyph(double val)
-    {
-        BarVolumeIcon.Glyph = val <= 0.1
-            ? GetFluentGlyph("FluentFontIconVolume0")
-            : val < 50 ? GetFluentGlyph("FluentFontIconVolume1")
-            : GetFluentGlyph("FluentFontIconVolume2");
-    }
-
     private void OnCurrentTrackChanged(TrackItem? track)
     {
+        if (track is not null) _ = AppServices.Netease.RefreshLikedSongsAsync();
         if (QualityTeachingTip.IsOpen) QualityTeachingTip.IsOpen = false;
         _timeline.Reset();
         BarTitleText.Text = track?.Name ?? "未在播放";
@@ -1077,48 +1048,26 @@ public sealed partial class MainWindow : Window
         if (localPath is not null && _windowVisible && !_isImmersiveOpen) Motion.FadeIn(BarCoverImage);
     }
 
-    private void RefreshLikeIcon()
-    {
-        var cur = AppServices.Playback.CurrentTrack;
-        bool liked = cur is not null && AppServices.Netease.LikedSongIds.Contains(cur.Id);
-        bool isDark = RootLayout.ActualTheme == ElementTheme.Dark;
-        BarLikeIcon.Glyph = GetFluentGlyph(liked ? "FluentFontIconHeart" : "FluentFontIconHeartRegular");
-        BarLikeIcon.Foreground = liked
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 236, 65, 65))
-            : new SolidColorBrush(isDark ? Colors.White : Windows.UI.Color.FromArgb(200, 32, 32, 32));
-    }
+    private void RefreshLikeIcon() =>
+        SongHeart.Update(BarLikeBtn, BarLikeIcon, AppServices.Playback.CurrentTrack);
 
     private void RefreshQueueList()
     {
-        _queueDirty = true;
-        if (QueueBtn.Flyout.IsOpen) BindBarQueue(scrollToCurrentLeading: false);
-        else QueueListView.ItemsSource = null;
+        if (QueueBtn.Flyout.IsOpen) BindBarQueue(scrollToCurrentLeading: false, refresh: true);
+        else _queueBinding.Clear();
     }
 
-    private void BindBarQueue(bool scrollToCurrentLeading = true)
+    private void BindBarQueue(bool scrollToCurrentLeading = true, bool refresh = false)
     {
         var playback = AppServices.Playback;
-        if (_queueDirty)
+        if (refresh || !_queueBinding.IsBound)
         {
             ClearBarQueueButton.IsEnabled = playback.Queue.Count > 0;
-            LocateCurrentQueueBtn.IsEnabled = playback.CurrentTrack is not null;
             QueueHeaderText.Text = playback.Queue.Count == 0 ? "队列为空" : $"播放队列 ({playback.Queue.Count})";
-            QueueListView.ItemsSource = null;
-            QueueListView.ItemsSource = playback.Queue;
-            _queueDirty = false;
         }
         LocateCurrentQueueBtn.IsEnabled = playback.CurrentTrack is not null;
         BarQueuePanel.Height = Math.Clamp(RootLayout.ActualHeight - 166, 140, 440);
-        QueueListView.SelectedIndex = playback.CurrentIndex;
-        if (scrollToCurrentLeading && playback.CurrentTrack is { } current)
-        {
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                if (!QueueBtn.Flyout.IsOpen) return;
-                QueueListView.UpdateLayout();
-                QueueListView.ScrollIntoView(current, ScrollIntoViewAlignment.Leading);
-            });
-        }
+        _queueBinding.Update(refresh, scrollToCurrentLeading ? ScrollIntoViewAlignment.Leading : null);
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject? root)
@@ -1137,7 +1086,6 @@ public sealed partial class MainWindow : Window
         int idx = playback.CurrentIndex;
         if (current is null || idx < 0) return;
 
-        QueueListView.UpdateLayout();
         var sv = FindScrollViewer(QueueListView);
         bool alreadyAtTop = false;
         if (sv is not null && QueueListView.ContainerFromIndex(idx) is FrameworkElement container)
@@ -1152,7 +1100,7 @@ public sealed partial class MainWindow : Window
 
         if (!alreadyAtTop)
         {
-            QueueListView.ScrollIntoView(current, ScrollIntoViewAlignment.Leading);
+            _queueBinding.Update(refresh: false, ScrollIntoViewAlignment.Leading);
             return;
         }
 
@@ -1367,7 +1315,8 @@ public sealed partial class MainWindow : Window
             await AppServices.Netease.GetUserPlaylistsAsync();
 
         var pid = AppServices.Netease.LikedSongsPlaylistId;
-        var seed = AppServices.Netease.LikedSongIds.FirstOrDefault() ?? AppServices.Playback.CurrentTrack?.Id;
+        if (AppServices.Netease.LikedSongIds is null) await AppServices.Netease.RefreshLikedSongsAsync(force: true);
+        var seed = AppServices.Netease.LikedSongIds?.FirstOrDefault() ?? AppServices.Playback.CurrentTrack?.Id;
         if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(seed))
         {
             ShowToast("未找到我喜欢的音乐歌单或种子歌曲。", InfoBarSeverity.Warning);
@@ -1380,7 +1329,7 @@ public sealed partial class MainWindow : Window
         {
             var intelSrc = new PlaybackSourceInfo { Kind = "intelligence", Title = "心动模式" };
             foreach (var t in tracks) t.Source = intelSrc;
-            await AppServices.Playback.PlayQueueAsync(tracks, 0);
+            await AppServices.Playback.PlayQueueAsync(tracks);
             ShowToast($"已开启心动模式（{tracks.Count} 首）。", InfoBarSeverity.Success);
         }
         else
@@ -1395,17 +1344,8 @@ public sealed partial class MainWindow : Window
         else ShowImmersiveOverlay();
     }
 
-    private async void BarLikeBtn_Click(object sender, RoutedEventArgs e)
-    {
-        var cur = AppServices.Playback.CurrentTrack;
-        if (cur is null) return;
-        if (!AppServices.Netease.IsLoggedIn)
-        {
-            ShowToast("请先登录网易云账号后再收藏红心歌曲。", InfoBarSeverity.Warning);
-            return;
-        }
-        await AppServices.Netease.ToggleLikeSongAsync(cur.Id);
-    }
+    private async void BarLikeBtn_Click(object sender, RoutedEventArgs e) =>
+        await SongHeart.ToggleAsync(AppServices.Playback.CurrentTrack);
 
     private void BarModeItem_Click(object sender, RoutedEventArgs e)
     {
@@ -1417,35 +1357,10 @@ public sealed partial class MainWindow : Window
     private void BarPlayPauseBtn_Click(object sender, RoutedEventArgs e) => AppServices.Playback.TogglePlayPause();
     private void BarNextBtn_Click(object sender, RoutedEventArgs e) => _ = AppServices.Playback.NextAsync();
 
-    private void UpdateVolumeControlEnabled(bool exclusive)
-    {
-        BarVolumeBtn.IsEnabled = !exclusive;
-        BarVolumeSlider.IsEnabled = !exclusive;
-        ToolTipService.SetToolTip(BarVolumeBtn, exclusive ? "音频直通（独占）模式下已禁用应用内音量调节" : "音量");
-    }
-
-    private void BarVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
-    {
-        if (BarVolumeText is not null)
-            BarVolumeText.Text = $"{(int)Math.Round(e.NewValue)}";
-        UpdateVolumeGlyph(e.NewValue);
-        if (_suppressVolumeEvent) return;
-        AppServices.Playback.Volume = e.NewValue / 100.0;
-    }
-
     private void DesktopLyricToggle_Click(object sender, RoutedEventArgs e)
     {
         AppServices.Settings.Settings.DesktopLyric.Enabled = DesktopLyricToggle.IsChecked == true;
         AppServices.Settings.NotifyDesktopLyricChanged();
-    }
-
-    private void QueueListView_ItemClick(object sender, ItemClickEventArgs e)
-    {
-        if (e.ClickedItem is TrackItem track)
-        {
-            int idx = AppServices.Playback.IndexOf(track);
-            if (idx >= 0) _ = AppServices.Playback.PlayIndexAsync(idx);
-        }
     }
 
     private void ClearQueueBtn_Click(object sender, RoutedEventArgs e) => AppServices.Playback.ClearQueue();

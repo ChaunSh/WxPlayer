@@ -81,7 +81,7 @@ public sealed partial class RecommendPage : Page
     private void PlayAllDailyBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_dailySongs.Count > 0)
-            _ = AppServices.Playback.PlayQueueAsync(_dailySongs, 0);
+            _ = AppServices.Playback.PlayQueueAsync(_dailySongs);
     }
 
     private void DailyTrackItem_Click(object sender, RoutedEventArgs e)

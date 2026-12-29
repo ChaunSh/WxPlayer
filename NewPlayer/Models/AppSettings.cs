@@ -164,6 +164,7 @@ public sealed class QueueSnapshot
 {
     public List<TrackItem> Tracks { get; set; } = [];
     public int CurrentIndex { get; set; } = -1;
+    public List<int>? OriginalPositions { get; set; }
 }
 
 public sealed class HotkeySettings

@@ -11,9 +11,6 @@ namespace NewPlayer.Views;
 
 public sealed partial class PlaybackDetailPage : UserControl
 {
-    private static readonly SolidColorBrush DetailLikedBrush = new(Windows.UI.Color.FromArgb(255, 236, 65, 65));
-    private static readonly SolidColorBrush DetailUnlikedBrush = new(Windows.UI.Color.FromArgb(255, 255, 255, 255));
-
     private readonly PlaybackTimeline _timeline;
     private bool _visible;
     private readonly PlayerPaneState _panes = new();
@@ -21,8 +18,7 @@ public sealed partial class PlaybackDetailPage : UserControl
     private Microsoft.UI.Composition.CompositionScopedBatch? _sideSlideBatch;
     private bool _playing;
     private bool _coverDirty = true;
-    private bool _queueDirty = true;
-    private bool _suppressVol;
+    private readonly QueueListBinding _queueBinding;
     private bool _suppressSizeCombo;
 
     public event Action? CollapseRequested;
@@ -30,6 +26,7 @@ public sealed partial class PlaybackDetailPage : UserControl
     public PlaybackDetailPage()
     {
         InitializeComponent();
+        _queueBinding = new QueueListBinding(DetailQueueList);
         Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(CoverFrame, true);
         Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(CoverFrame)
             .Properties.InsertVector3("Translation", new System.Numerics.Vector3(0, 0, 24));
@@ -52,12 +49,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         FloatLyricToggle.IsChecked = AppServices.Settings.Settings.DesktopLyric.Enabled;
         ApplyPreferences();
 
-        _suppressVol = true;
-        DetailVolumeSlider.Value = AppServices.Playback.Volume * 100.0;
-        DetailVolumeText.Text = $"{(int)Math.Round(DetailVolumeSlider.Value)}";
-        UpdateVolumeGlyph(DetailVolumeSlider.Value);
-        _suppressVol = false;
-        UpdateVolumeControlEnabled(AppServices.Playback.IsExclusiveAudioActive);
+        VolumeControl.Attach(DetailVolumeBtn, DetailVolumeSlider, DetailVolumeText, DetailVolumeIcon, DetailFlyoutVolumeIcon);
 
         AppServices.Playback.CurrentTrackChanged += track => DispatcherQueue.TryEnqueue(() => UpdateTrack(track));
         AppServices.Playback.LyricsChanged += _ => DispatcherQueue.TryEnqueue(ApplyLyrics);
@@ -73,17 +65,7 @@ public sealed partial class PlaybackDetailPage : UserControl
         AppServices.Playback.BufferingStateChanged += _ => DispatcherQueue.TryEnqueue(RefreshPlayback);
         AppServices.Playback.PlaybackModeChanged += mode => DispatcherQueue.TryEnqueue(() => UpdateModeIcon(mode));
         AppServices.Playback.QueueChanged += () => DispatcherQueue.TryEnqueue(RefreshQueue);
-        AppServices.Playback.VolumeChanged += v => DispatcherQueue.TryEnqueue(() =>
-        {
-            _suppressVol = true;
-            DetailVolumeSlider.Value = v * 100.0;
-            DetailVolumeText.Text = $"{(int)Math.Round(DetailVolumeSlider.Value)}";
-            UpdateVolumeGlyph(DetailVolumeSlider.Value);
-            _suppressVol = false;
-        });
-        AppServices.Playback.ExclusiveAudioStateChanged += exclusive => DispatcherQueue.TryEnqueue(() =>
-            UpdateVolumeControlEnabled(exclusive));
-        AppServices.Netease.LikedSongsChanged += () => DispatcherQueue.TryEnqueue(RefreshLikeIcon);
+        AppServices.Netease.LikedSongsChanged += RefreshLikeIcon;
 
         AppServices.Settings.DesktopLyricSettingsChanged += () => DispatcherQueue.TryEnqueue(() =>
             FloatLyricToggle.IsChecked = AppServices.Settings.Settings.DesktopLyric.Enabled);
@@ -292,14 +274,6 @@ public sealed partial class PlaybackDetailPage : UserControl
         LyricsOnlyPlayIcon.Glyph = playGlyph;
     }
 
-    private void UpdateVolumeGlyph(double val)
-    {
-        DetailVolumeIcon.Glyph = val <= 0.1
-            ? GetFluentGlyph("FluentFontIconVolume0")
-            : val < 50 ? GetFluentGlyph("FluentFontIconVolume1")
-            : GetFluentGlyph("FluentFontIconVolume2");
-    }
-
     private void UpdateModeIcon(PlaybackMode mode)
     {
         DetailModeIcon.Glyph = mode switch
@@ -317,49 +291,33 @@ public sealed partial class PlaybackDetailPage : UserControl
 
     private void RefreshQueue()
     {
-        _queueDirty = true;
-        if (_visible && _panes.QueueVisible) ShowQueue();
-        else if (!_panes.QueueVisible || Parent is Grid { Visibility: Visibility.Collapsed })
-            DetailQueueList.ItemsSource = null;
+        if (_visible && _panes.QueueVisible) ShowQueue(refresh: true);
+        else _queueBinding.Clear();
     }
 
     internal void ReleaseStaleMedia(bool force = false)
     {
         if (_visible) return;
-        if (force || _queueDirty)
-        {
-            DetailQueueList.ItemsSource = null;
-            _queueDirty = true;
-        }
+        if (force) _queueBinding.Clear();
         if (!force && !_coverDirty) return;
         _coverDirty = true;
         ImageLoader.Load(BigCoverImage, null);
         FluidBg.ReleaseSurfaces();
     }
 
-    private void ShowQueue()
+    private void ShowQueue(bool refresh = false)
     {
         var playback = AppServices.Playback;
-        if (_queueDirty)
+        if (refresh || !_queueBinding.IsBound)
         {
             DetailQueueCountText.Text = playback.Queue.Count == 0 ? "队列为空" : $"共 {playback.Queue.Count} 首歌曲";
             ClearDetailQueueButton.IsEnabled = playback.Queue.Count > 0;
-            DetailQueueList.ItemsSource = null;
-            DetailQueueList.ItemsSource = playback.Queue;
-            _queueDirty = false;
         }
-        DetailQueueList.SelectedIndex = playback.CurrentIndex;
-        if (playback.CurrentTrack is { } current) DetailQueueList.ScrollIntoView(current);
+        _queueBinding.Update(refresh, ScrollIntoViewAlignment.Default);
     }
 
-    private void RefreshLikeIcon()
-    {
-        var cur = AppServices.Playback.CurrentTrack;
-        bool liked = cur is not null && AppServices.Netease.LikedSongIds.Contains(cur.Id);
-        // Active = Red, Inactive = Pure White
-        DetailLikeIcon.Glyph = GetFluentGlyph(liked ? "FluentFontIconHeart" : "FluentFontIconHeartRegular");
-        DetailLikeIcon.Foreground = liked ? DetailLikedBrush : DetailUnlikedBrush;
-    }
+    private void RefreshLikeIcon() =>
+        SongHeart.Update(DetailLikeBtn, DetailLikeIcon, AppServices.Playback.CurrentTrack, onDarkBackground: true);
 
     private void UpdateTrack(TrackItem? track)
     {
@@ -392,17 +350,8 @@ public sealed partial class PlaybackDetailPage : UserControl
         if (menu.Items.Count > 0) menu.ShowAt(BigArtistText);
     }
 
-    private async void DetailLikeBtn_Click(object sender, RoutedEventArgs e)
-    {
-        var cur = AppServices.Playback.CurrentTrack;
-        if (cur is null) return;
-        if (!AppServices.Netease.IsLoggedIn)
-        {
-            App.MainWindowInstance?.ShowToast("请先登录网易云账号后再红心收藏。", InfoBarSeverity.Warning);
-            return;
-        }
-        await AppServices.Netease.ToggleLikeSongAsync(cur.Id);
-    }
+    private async void DetailLikeBtn_Click(object sender, RoutedEventArgs e) =>
+        await SongHeart.ToggleAsync(AppServices.Playback.CurrentTrack);
 
     private void DetailModeItem_Click(object sender, RoutedEventArgs e)
     {
@@ -626,43 +575,14 @@ public sealed partial class PlaybackDetailPage : UserControl
         if (lyrics) LyricCanvas.SetOverlayVisible(_visible);
         _timeline.RefreshRailGlow();
         if (queue) ShowQueue();
-        else if (DetailQueueList.ItemsSource is not null)
-        {
-            DetailQueueList.ItemsSource = null;
-            _queueDirty = true;
-        }
+        else _queueBinding.Clear();
         if (_panes.HasSidePane && !slideOutLeft) Motion.FadeIn(queue ? QueuePaneGrid : LyricsPaneGrid, 285, 16);
     }
 
-    private void UpdateVolumeControlEnabled(bool exclusive)
+    private void RemoveQueueItem_ExecuteRequested(XamlUICommand sender, ExecuteRequestedEventArgs args)
     {
-        DetailVolumeBtn.IsEnabled = !exclusive;
-        DetailVolumeSlider.IsEnabled = !exclusive;
-        ToolTipService.SetToolTip(DetailVolumeBtn, exclusive ? "音频直通（独占）模式下已禁用应用内音量调节" : "音量");
-    }
-
-    private void DetailVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
-    {
-        if (DetailVolumeText is not null)
-            DetailVolumeText.Text = $"{(int)Math.Round(e.NewValue)}";
-        UpdateVolumeGlyph(e.NewValue);
-        if (_suppressVol) return;
-        AppServices.Playback.Volume = e.NewValue / 100.0;
-    }
-
-    private void DetailQueueList_ItemClick(object sender, ItemClickEventArgs e)
-    {
-        if (e.ClickedItem is TrackItem track)
-        {
-            int idx = AppServices.Playback.IndexOf(track);
-            if (idx >= 0) _ = AppServices.Playback.PlayIndexAsync(idx);
-        }
-    }
-
-    private void RemoveQueueItemBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: TrackItem track })
-            AppServices.Playback.RemoveFromQueue(AppServices.Playback.IndexOf(track));
+        if (args.Parameter is QueueRow row && _queueBinding.IsCurrentRow(row))
+            AppServices.Playback.RemoveFromQueue(row.Index);
     }
 
     private void ClearQueueBtn_Click(object sender, RoutedEventArgs e) => AppServices.Playback.ClearQueue();

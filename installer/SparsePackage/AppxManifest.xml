@@ -9,7 +9,7 @@
   <Identity
     Name="WxPlayer.App"
     Publisher="CN=WxPlayer"
-    Version="1.2.24.0"
+    Version="1.2.30.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
@@ -33,7 +33,9 @@
       Id="App"
       Executable="WxPlayer.exe"
       EntryPoint="Windows.FullTrustApplication">
+      <!-- Inno Setup owns the Start menu shortcut, even when package registration is unavailable. -->
       <uap:VisualElements
+        AppListEntry="none"
         DisplayName="WxPlayer"
         Description="WxPlayer 网易云音乐客户端"
         BackgroundColor="transparent"

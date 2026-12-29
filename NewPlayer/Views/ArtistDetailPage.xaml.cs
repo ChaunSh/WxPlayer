@@ -286,7 +286,7 @@ public sealed partial class ArtistDetailPage : Page
         if (_hotSongs.Count > 0)
         {
             TagSource(_hotSongs, "artist-hot");
-            _ = AppServices.Playback.PlayQueueAsync(_hotSongs, 0);
+            _ = AppServices.Playback.PlayQueueAsync(_hotSongs);
         }
     }
 
@@ -296,7 +296,7 @@ public sealed partial class ArtistDetailPage : Page
         {
             var list = _allSongs.ToList();
             TagSource(list, "artist-all");
-            _ = AppServices.Playback.PlayQueueAsync(list, 0);
+            _ = AppServices.Playback.PlayQueueAsync(list);
         }
     }
 

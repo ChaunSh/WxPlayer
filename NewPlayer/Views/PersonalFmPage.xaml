@@ -43,7 +43,7 @@
 
                     <Button x:Name="LikeBtn" IsEnabled="False" Click="LikeBtn_Click" Height="36" CornerRadius="4" Padding="14,0" ToolTipService.ToolTip="红心收藏">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <FontIcon FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconHeart}" FontSize="15" Foreground="#FFEC4141" />
+                            <FontIcon x:Name="FmHeart" FontFamily="{StaticResource FluentIcons}" Glyph="{StaticResource FluentFontIconHeartRegular}" FontSize="15" />
                             <TextBlock Text="红心" FontSize="14" />
                         </StackPanel>
                     </Button>

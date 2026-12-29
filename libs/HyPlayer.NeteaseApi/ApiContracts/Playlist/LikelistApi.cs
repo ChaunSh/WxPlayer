@@ -1,6 +1,7 @@
 ﻿using HyPlayer.NeteaseApi.ApiContracts.Playlist;
 using HyPlayer.NeteaseApi.Bases;
 using HyPlayer.NeteaseApi.Bases.ApiContractBases;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using HyPlayer.NeteaseApi.Bases.WeApiContractBases;
 
@@ -48,7 +49,23 @@ namespace HyPlayer.NeteaseApi.ApiContracts.Playlist
     public class LikelistResponse : CodedResponseBase
     {
         [JsonPropertyName("ids")] public string[]? TrackIds { get; set; }
-        [JsonPropertyName("checkPoint")] public long CheckPoint { get; set; }
+        [JsonPropertyName("checkPoint"), JsonConverter(typeof(CheckpointConverter))]
+        public long CheckPoint { get; set; }
+
+        // Optional metadata must not invalidate an otherwise usable list of song IDs.
+        internal sealed class CheckpointConverter : JsonConverter<long>
+        {
+            public override long Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+            {
+                if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long number)) return number;
+                if (reader.TokenType == JsonTokenType.String && long.TryParse(reader.GetString(), out number)) return number;
+                reader.Skip();
+                return 0;
+            }
+
+            public override void Write(Utf8JsonWriter writer, long value, JsonSerializerOptions options) =>
+                writer.WriteNumberValue(value);
+        }
     }
 
     public class LikelistActualRequest : WeApiActualRequestBase
